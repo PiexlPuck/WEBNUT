@@ -123,7 +123,7 @@ class NutTcpClient:
         command: str,
     ) -> list[str]:
         writer.write(f"{command}\n".encode("utf-8"))
-        await writer.drain()
+        await asyncio.wait_for(writer.drain(), timeout=self.timeout)
 
         lines: list[str] = []
         started = False
@@ -188,7 +188,7 @@ class NutTcpClient:
 
             try:
                 writer.write(b"LOGOUT\n")
-                await writer.drain()
+                await asyncio.wait_for(writer.drain(), timeout=self.timeout)
             except Exception:
                 pass
 
@@ -209,7 +209,7 @@ class NutTcpClient:
             if writer is not None:
                 writer.close()
                 try:
-                    await writer.wait_closed()
+                    await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
                 except Exception:
                     pass
 
@@ -224,12 +224,12 @@ class NutTcpClient:
             return
         try:
             writer.write(b"LOGOUT\n")
-            await writer.drain()
+            await asyncio.wait_for(writer.drain(), timeout=self.timeout)
         except Exception:
             pass
         writer.close()
         try:
-            await writer.wait_closed()
+            await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
         except Exception:
             pass
 
@@ -240,7 +240,7 @@ class NutTcpClient:
         line: str,
     ) -> str:
         writer.write(f"{line}\n".encode("utf-8"))
-        await writer.drain()
+        await asyncio.wait_for(writer.drain(), timeout=self.timeout)
         raw = await asyncio.wait_for(reader.readline(), timeout=self.timeout)
         if not raw:
             raise ConnectionError("Unexpected EOF from upsd")

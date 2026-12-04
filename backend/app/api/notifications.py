@@ -42,14 +42,19 @@ async def send_test_notification(
     payload: NotificationTestRequest,
     request: Request,
 ) -> dict:
-    res = await request.app.state.dispatcher.send_test(
+    dispatcher = request.app.state.dispatcher
+    res = await dispatcher.send_test(
         provider_type=payload.provider_type,
         priority=payload.priority,
     )
     if not res.success:
         raise HTTPException(status_code=400, detail=res.error or "Test notification failed")
+    provider_enabled, _ = await dispatcher._get_pushover_row()
+    instance_name = await dispatcher._get_instance_name()
     return {
         "success": True,
         "provider": res.provider,
         "status_code": res.status_code,
+        "provider_enabled": provider_enabled,
+        "instance_name": instance_name,
     }

@@ -9,7 +9,12 @@ import pytest
 from app.database import utc_now_iso
 from app.notifications.dispatcher import NotificationDispatcher
 from app.nut.client import NutTcpClient
-from app.wol.magic_packet import build_magic_packet, normalize_mac
+from app.wol.magic_packet import (
+    build_magic_packet,
+    normalize_mac,
+    parse_ip_addr_broadcasts,
+    send_wol_packet,
+)
 from app.wol.monitor import HostMonitor
 from app.wol.network import parse_ip_neigh, parse_proc_net_arp
 from app.wol.orchestrator import RecoveryOrchestrator
@@ -362,3 +367,83 @@ async def test_reboot_reconciliation_clears_dry_run_and_protects_boot_grace(db, 
     row_after = await db.fetch_one("SELECT is_online, wake_state FROM hosts WHERE id = ?", (host_id,))
     assert row_after["is_online"] == 1
     assert row_after["wake_state"] == "WAKE_SUCCEEDED"
+
+
+def test_parse_ip_addr_broadcasts_and_multi_target_wol(monkeypatch) -> None:
+    sample_ip_output = (
+        "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n"
+        "2: eth0    inet 192.168.68.42/24 brd 192.168.68.255 scope global dynamic eth0\n"
+        "3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\n"
+        "4: br-abc123    inet 172.18.0.1/16 brd 172.18.255.255 scope global br-abc123\n"
+    )
+    parsed = parse_ip_addr_broadcasts(sample_ip_output)
+    assert parsed == [("192.168.68.42", "192.168.68.255")]
+
+    sent_calls: list[tuple[str | None, str, int, int]] = []
+
+    class _FakeSocket:
+        def __init__(self, *_args, **_kwargs) -> None:
+            self.bound: str | None = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def setsockopt(self, *_args) -> None:
+            return None
+
+        def bind(self, addr) -> None:
+            self.bound = addr[0]
+
+        def sendto(self, data: bytes, addr) -> int:
+            sent_calls.append((self.bound, addr[0], addr[1], len(data)))
+            return len(data)
+
+    monkeypatch.setattr("app.wol.magic_packet.discover_lan_broadcasts", lambda: parsed)
+    monkeypatch.setattr("app.wol.magic_packet.socket.socket", _FakeSocket)
+
+    targets = send_wol_packet("aa:bb:cc:dd:ee:ff", subnet_broadcast="192.168.68.255")
+    assert "255.255.255.255:9" in targets
+    assert "255.255.255.255:7" in targets
+    assert "192.168.68.255:9" in targets
+    assert "192.168.68.255:7" in targets
+    assert any(c[0] == "192.168.68.42" and c[1] == "192.168.68.255" and c[2] == 9 and c[3] == 102 for c in sent_calls)
+
+
+@pytest.mark.asyncio
+async def test_stabilizing_return_to_ob_alerts_and_empty_wake_warns(db, event_log) -> None:
+    await db.execute(
+        "UPDATE orchestrator_config SET min_battery_charge = 25.0, stability_hold_sec = 30 WHERE id = 1"
+    )
+    dispatched: list[tuple[str, str]] = []
+
+    class _StubDispatcher(NotificationDispatcher):
+        async def dispatch_event(self, event_type: str, title: str, body: str, metadata=None):
+            dispatched.append((event_type, title))
+            return []
+
+    orch = RecoveryOrchestrator(db, NutTcpClient(), _StubDispatcher(db, event_log), event_log)
+
+    await orch.evaluate_telemetry(_snapshot("OB", charge=70.0))
+    await orch.evaluate_telemetry(_snapshot("OL CHRG", charge=50.0))
+    assert (await orch.get_state()).state == "STABILIZING"
+
+    # Returning to OB during stability hold must re-alert ups_on_battery
+    await orch.evaluate_telemetry(_snapshot("OB", charge=49.0))
+    assert (await orch.get_state()).state == "ON_BATTERY"
+    assert [e[0] for e in dispatched] == ["ups_on_battery", "ups_power_restored", "ups_on_battery"]
+
+    # Recovery with no eligible hosts logs a warning with host eligibility breakdown
+    await _insert_host(
+        db,
+        name="offline-box",
+        ip="10.0.0.44",
+        mac="AA:11:22:33:44:77",
+        was_online=0,
+        always_wake=0,
+    )
+    await orch.run_recovery_sequence(dry_run=False)
+    logs = await event_log.query(category="orchestrator", severity="warning")
+    assert any(item.event_type == "wake_sequence_empty" for item in logs.items)

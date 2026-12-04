@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Bell, CheckCircle2, Send, ShieldAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Bell, CheckCircle2, Send, ShieldAlert } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { NotificationRuleItem, PushoverConfigPayload } from "../types";
 
@@ -85,6 +85,8 @@ export function NotificationsPage() {
     emergency_expire_sec: 3600,
   });
   const [rules, setRules] = useState<NotificationRuleItem[]>([]);
+  const [wasConfigured, setWasConfigured] = useState(false);
+  const userToggledEnabled = useRef(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -92,6 +94,9 @@ export function NotificationsPage() {
   useEffect(() => {
     void (async () => {
       const settings = await api.getNotificationSettings();
+      setWasConfigured(
+        Boolean(settings.pushover.user_key_configured && settings.pushover.api_token_configured)
+      );
       setForm({
         enabled: settings.pushover.enabled,
         user_key: settings.pushover.user_key,
@@ -104,6 +109,22 @@ export function NotificationsPage() {
       setRules(settings.rules);
     })();
   }, []);
+
+  const updateCredentialField = (field: "user_key" | "api_token", value: string) => {
+    setForm((prev) => {
+      const next = { ...prev, [field]: value };
+      if (
+        !wasConfigured &&
+        !userToggledEnabled.current &&
+        !next.enabled &&
+        next.user_key.trim() &&
+        next.api_token.trim()
+      ) {
+        next.enabled = true;
+      }
+      return next;
+    });
+  };
 
   const handleSaveAll = async () => {
     setSaving(true);
@@ -127,8 +148,18 @@ export function NotificationsPage() {
     setFeedback(null);
     try {
       await api.updatePushover(form);
-      await api.sendTestNotification(0);
-      setFeedback({ ok: true, msg: "Test notification delivered via Pushover." });
+      const res = await api.sendTestNotification(0);
+      setFeedback(
+        res.provider_enabled
+          ? {
+              ok: true,
+              msg: `Test notification delivered via Pushover for "${res.instance_name}".`,
+            }
+          : {
+              ok: false,
+              msg: `Test notification delivered for "${res.instance_name}", but Pushover live alerts are currently DISABLED — turn on "Enabled" and click Save Settings to receive real alerts.`,
+            }
+      );
     } catch (err) {
       setFeedback({
         ok: false,
@@ -196,12 +227,38 @@ export function NotificationsPage() {
             <input
               type="checkbox"
               checked={form.enabled}
-              onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+              onChange={(e) => {
+                userToggledEnabled.current = true;
+                setForm({ ...form, enabled: e.target.checked });
+              }}
               className="rounded border-slate-600 bg-surface-950 text-indigo-500"
             />
             Enabled
           </label>
         </div>
+
+        {!form.enabled && (form.user_key.trim() || form.api_token.trim()) && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-amber-200">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Pushover live alerts are currently <strong>DISABLED</strong>. Test notifications still send,
+                but real alerts (On Battery, Power Restored, WoL, Updates) will NOT be sent until you enable
+                Pushover and click <strong>Save Settings</strong>.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                userToggledEnabled.current = true;
+                setForm((prev) => ({ ...prev, enabled: true }));
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-medium text-amber-100 shrink-0"
+            >
+              Enable Pushover Alerts
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
@@ -209,7 +266,7 @@ export function NotificationsPage() {
             <input
               type="password"
               value={form.user_key}
-              onChange={(e) => setForm({ ...form, user_key: e.target.value })}
+              onChange={(e) => updateCredentialField("user_key", e.target.value)}
               placeholder="Pushover User/Group Key"
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
             />
@@ -219,7 +276,7 @@ export function NotificationsPage() {
             <input
               type="password"
               value={form.api_token}
-              onChange={(e) => setForm({ ...form, api_token: e.target.value })}
+              onChange={(e) => updateCredentialField("api_token", e.target.value)}
               placeholder="Pushover Application API Token"
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
             />

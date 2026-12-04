@@ -97,6 +97,9 @@ class RecoveryOrchestrator:
         self._cold_start_boot_grace_sec: int = 0
         self._cold_start_pending: bool = False
         self._cold_start_checked: bool = False
+        self._waiting_battery_logged: bool = False
+        self.last_poll_at: str | None = None
+        self.poll_count: int = 0
         self._latest_telemetry: dict = {
             "connected": False,
             "error": "Initializing",
@@ -624,7 +627,11 @@ class RecoveryOrchestrator:
             target_ups = ups_list[0]
 
         status_str = str(target_ups.get("status", "UNKNOWN"))
-        tokens = set(target_ups.get("status_tokens") or status_str.split())
+        tokens = {
+            str(t).upper()
+            for t in (target_ups.get("status_tokens") or status_str.split())
+            if str(t).strip()
+        }
         charge = target_ups.get("battery_charge")
         ups_name = str(target_ups.get("name", "ups"))
 
@@ -679,6 +686,7 @@ class RecoveryOrchestrator:
             ob_elapsed = max(0.0, (now_dt - outage_dt).total_seconds())
 
             if current_state == "NORMAL":
+                self._waiting_battery_logged = False
                 await self.db.execute(
                     """
                     UPDATE orchestrator_state
@@ -694,23 +702,37 @@ class RecoveryOrchestrator:
                     """,
                     (status_str, now, now),
                 )
+                eligible_rows = await self.db.fetch_all(
+                    """
+                    SELECT name FROM hosts
+                    WHERE enabled = 1 AND (was_online_before_outage = 1 OR always_wake = 1)
+                    ORDER BY boot_priority ASC, id ASC
+                    """
+                )
+                eligible_names = [str(r["name"]) for r in eligible_rows]
                 await self.event_log.record(
                     "ups",
                     "warning",
                     "ups_on_battery",
-                    f"UPS '{ups_name}' switched to ON BATTERY (OB); pre-outage host snapshot frozen",
-                    {"ups": ups_name, "battery_charge": charge, "status": status_str},
+                    f"UPS '{ups_name}' switched to ON BATTERY (OB); pre-outage snapshot frozen ({len(eligible_names)} eligible wake host(s))",
+                    {
+                        "ups": ups_name,
+                        "battery_charge": charge,
+                        "status": status_str,
+                        "eligible_hosts": eligible_names,
+                    },
                 )
                 await self.dispatcher.dispatch_event(
                     "ups_on_battery",
                     f"Power Outage: UPS '{ups_name}' On Battery",
-                    f"UPS switched to battery power (charge: {charge}%). Pre-outage host snapshot frozen.",
+                    f"UPS switched to battery power (charge: {charge}%). Pre-outage snapshot frozen ({len(eligible_names)} host(s) queued for recovery).",
                 )
                 await self._evaluate_on_battery_policies(charge, is_lb, 0.0, ups_list, ups_name)
                 await self._broadcast_state()
                 return
 
             if current_state == "STABILIZING":
+                self._waiting_battery_logged = False
                 await self.db.execute(
                     """
                     UPDATE orchestrator_state
@@ -729,11 +751,17 @@ class RecoveryOrchestrator:
                     f"UPS '{ups_name}' returned to OB during stability hold; timer reset",
                     {"ups": ups_name, "status": status_str},
                 )
+                await self.dispatcher.dispatch_event(
+                    "ups_on_battery",
+                    f"Power Outage Resumed: UPS '{ups_name}' On Battery",
+                    f"UPS returned to battery power during stability hold (charge: {charge}%). Hold timer reset.",
+                )
                 await self._evaluate_on_battery_policies(charge, is_lb, ob_elapsed, ups_list, ups_name)
                 await self._broadcast_state()
                 return
 
             if current_state == "RECOVERING":
+                self._waiting_battery_logged = False
                 await self._cancel_recovery_task()
                 await self.db.execute(
                     """
@@ -761,6 +789,11 @@ class RecoveryOrchestrator:
                     "recovery_aborted_on_battery",
                     f"UPS '{ups_name}' returned to OB; active wake sequence aborted",
                     {"ups": ups_name},
+                )
+                await self.dispatcher.dispatch_event(
+                    "ups_on_battery",
+                    f"Power Outage Resumed: UPS '{ups_name}' On Battery",
+                    f"UPS returned to battery power during recovery (charge: {charge}%). Active WoL sequence aborted.",
                 )
                 await self._evaluate_on_battery_policies(charge, is_lb, ob_elapsed, ups_list, ups_name)
                 await self._broadcast_hosts()
@@ -813,6 +846,7 @@ class RecoveryOrchestrator:
                     return
 
                 if charge_ok:
+                    self._waiting_battery_logged = False
                     if cfg.stability_hold_sec <= 0:
                         await self._trigger_recovery(now, status_str, ups_name, charge)
                     else:
@@ -836,6 +870,19 @@ class RecoveryOrchestrator:
                         )
                         await self._broadcast_state()
                 else:
+                    if not self._waiting_battery_logged:
+                        self._waiting_battery_logged = True
+                        await self.event_log.record(
+                            "orchestrator",
+                            "info",
+                            "recovery_waiting_battery",
+                            f"Utility power restored on '{ups_name}', waiting for battery charge >= {min_needed_charge:.0f}% (currently {charge}%) before WoL recovery",
+                            {
+                                "ups": ups_name,
+                                "battery_charge": charge,
+                                "min_needed_charge": min_needed_charge,
+                            },
+                        )
                     await self.db.execute(
                         "UPDATE orchestrator_state SET last_ups_status = ?, updated_at = ? WHERE id = 1",
                         (status_str, now),
@@ -1061,6 +1108,14 @@ class RecoveryOrchestrator:
             # Send real magic packet
             try:
                 targets = self.wol_sender(mac, host["subnet_broadcast"])
+                logger.info(
+                    "Sent WoL magic packet to '%s' (%s) via %s (attempt %d/%d)",
+                    name,
+                    mac,
+                    ", ".join(targets),
+                    attempt,
+                    max_retries,
+                )
                 await self.event_log.record(
                     "wol",
                     "info",
@@ -1213,11 +1268,25 @@ class RecoveryOrchestrator:
                     """
                 )
             if not eligible:
+                all_hosts = await self.db.fetch_all(
+                    "SELECT id, name, enabled, is_online, was_online_before_outage, always_wake FROM hosts ORDER BY boot_priority ASC, id ASC"
+                )
+                skipped_reasons = [
+                    {
+                        "id": int(h["id"]),
+                        "name": str(h["name"]),
+                        "enabled": bool(h["enabled"]),
+                        "was_online_before_outage": bool(h["was_online_before_outage"]),
+                        "always_wake": bool(h["always_wake"]),
+                    }
+                    for h in all_hosts
+                ]
                 await self.event_log.record(
                     "orchestrator",
-                    "info",
+                    "warning",
                     "wake_sequence_empty",
-                    "No eligible hosts required wake-on-LAN recovery",
+                    f"No eligible hosts required wake-on-LAN recovery ({len(all_hosts)} host(s) configured; enable 'Always Wake' or ensure hosts are online before outage)",
+                    {"hosts": skipped_reasons},
                 )
                 return
 
@@ -1514,15 +1583,23 @@ class RecoveryOrchestrator:
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
+            interval = 5
             try:
-                snapshot = await self.nut_client.fetch_telemetry()
+                snapshot = await asyncio.wait_for(self.nut_client.fetch_telemetry(), timeout=15.0)
                 merged = self._build_merged_snapshot(snapshot.model_dump())
                 await self.evaluate_telemetry(merged)
             except Exception as exc:
                 logger.exception("RecoveryOrchestrator poll failed: %s", exc)
+            finally:
+                self.last_poll_at = utc_now_iso()
+                self.poll_count += 1
 
-            cfg = await self.get_config()
-            interval = max(1, cfg.ups_poll_interval_sec)
+            try:
+                cfg = await self.get_config()
+                interval = max(1, cfg.ups_poll_interval_sec)
+            except Exception as exc:
+                logger.warning("RecoveryOrchestrator failed reading config, using %ss interval: %s", interval, exc)
+
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=float(interval))
             except asyncio.TimeoutError:

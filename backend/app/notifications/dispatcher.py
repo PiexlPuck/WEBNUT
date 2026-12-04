@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -19,6 +20,8 @@ from app.models.schemas import (
 from app.notifications.base import DeliveryResult, NotificationMessage, NotificationProvider
 from app.notifications.pushover import PushoverProvider
 from app.services.event_log import EventLogService
+
+logger = logging.getLogger(__name__)
 
 
 class NotificationDispatcher:
@@ -152,6 +155,29 @@ class NotificationDispatcher:
             )
         return providers
 
+    async def _get_instance_name(self) -> str:
+        try:
+            ob_row = await self.db.fetch_one(
+                "SELECT instance_name FROM onboarding_state WHERE id = 1"
+            )
+            if ob_row:
+                inst_name = str(ob_row.get("instance_name") or "").strip()
+                if inst_name:
+                    return inst_name
+        except Exception:
+            pass
+        return "WebNUT"
+
+    @staticmethod
+    def _format_title(title: str, instance_name: str) -> str:
+        if (
+            instance_name
+            and instance_name.lower() != "webnut"
+            and instance_name.lower() not in title.lower()
+        ):
+            return f"[{instance_name}] {title}"
+        return title
+
     async def dispatch_event(
         self,
         event_type: str,
@@ -164,28 +190,38 @@ class NotificationDispatcher:
             (event_type,),
         )
         if rule is not None and not bool(rule["enabled"]):
+            logger.info("Notification skipped for '%s': event rule is disabled", event_type)
             return []
 
         priority = int(rule["priority"]) if rule is not None else 0
         providers = await self._build_enabled_providers()
         if not providers:
+            enabled, cfg = await self._get_pushover_row()
+            has_creds = bool(
+                str(cfg.get("user_key") or "").strip()
+                and str(cfg.get("api_token") or "").strip()
+            )
+            if not enabled and has_creds:
+                logger.warning(
+                    "Pushover notification skipped for '%s': credentials exist but provider is disabled",
+                    event_type,
+                )
+                await self.event_log.record(
+                    "notification",
+                    "warning",
+                    "notification_skipped_disabled",
+                    f"Skipped Pushover alert for '{event_type}': credentials are saved but Pushover provider is disabled",
+                    {"event_type": event_type, "provider": "pushover"},
+                )
+            else:
+                logger.info(
+                    "Notification skipped for '%s': no enabled notification provider",
+                    event_type,
+                )
             return []
 
-        effective_title = title
-        try:
-            ob_row = await self.db.fetch_one(
-                "SELECT instance_name FROM onboarding_state WHERE id = 1"
-            )
-            if ob_row:
-                inst_name = str(ob_row.get("instance_name") or "").strip()
-                if (
-                    inst_name
-                    and inst_name.lower() != "webnut"
-                    and inst_name.lower() not in title.lower()
-                ):
-                    effective_title = f"[{inst_name}] {title}"
-        except Exception:
-            pass
+        inst_name = await self._get_instance_name()
+        effective_title = self._format_title(title, inst_name)
 
         msg = NotificationMessage(
             event_type=event_type,
@@ -219,7 +255,8 @@ class NotificationDispatcher:
                 success=False,
                 error=f"Unsupported provider '{provider_type}'",
             )
-        _, cfg = await self._get_pushover_row()
+        enabled, cfg = await self._get_pushover_row()
+        inst_name = await self._get_instance_name()
         provider = PushoverProvider(
             user_key=str(cfg.get("user_key", "")),
             api_token=str(cfg.get("api_token", "")),
@@ -229,10 +266,13 @@ class NotificationDispatcher:
             emergency_expire_sec=int(cfg.get("emergency_expire_sec", 3600)),
             http_client=self.http_client,
         )
+        body = f"Pushover alerts from '{inst_name}' are configured and working."
+        if not enabled:
+            body += " (Note: Pushover live alerts are currently disabled — enable Pushover in Alerts to receive real events.)"
         msg = NotificationMessage(
             event_type="test_notification",
-            title="WEBNUT Test Notification",
-            body="Your WEBNUT Pushover integration is configured and working.",
+            title=f"{inst_name} — Test Notification",
+            body=body,
             priority=priority,
         )
         res = await provider.send(msg)
@@ -240,8 +280,14 @@ class NotificationDispatcher:
             "notification",
             "success" if res.success else "error",
             "notification_test",
-            f"Test notification via {provider_type}: "
+            f"Test notification via {provider_type} ({inst_name}): "
             + ("delivered" if res.success else (res.error or "failed")),
-            {"provider": res.provider, "status_code": res.status_code, "error": res.error},
+            {
+                "provider": res.provider,
+                "status_code": res.status_code,
+                "error": res.error,
+                "instance_name": inst_name,
+                "provider_enabled": enabled,
+            },
         )
         return res

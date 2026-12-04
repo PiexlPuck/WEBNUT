@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from datetime import datetime, timezone
@@ -120,12 +121,14 @@ class Database:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+        self.lock = asyncio.Lock()
 
     async def connect(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(str(self.db_path))
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute("PRAGMA journal_mode=WAL;")
+        await self._conn.execute("PRAGMA busy_timeout=15000;")
         await self._conn.execute("PRAGMA foreign_keys=ON;")
         await self._run_migrations()
 
@@ -694,19 +697,22 @@ class Database:
             await self.conn.commit()
 
     async def fetch_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
-        cur = await self.conn.execute(sql, params)
-        row = await cur.fetchone()
-        return dict(row) if row is not None else None
+        async with self.lock:
+            cur = await self.conn.execute(sql, params)
+            row = await cur.fetchone()
+            return dict(row) if row is not None else None
 
     async def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-        cur = await self.conn.execute(sql, params)
-        rows = await cur.fetchall()
-        return [dict(r) for r in rows]
+        async with self.lock:
+            cur = await self.conn.execute(sql, params)
+            rows = await cur.fetchall()
+            return [dict(r) for r in rows]
 
     async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> int:
-        cur = await self.conn.execute(sql, params)
-        await self.conn.commit()
-        return cur.lastrowid or 0
+        async with self.lock:
+            cur = await self.conn.execute(sql, params)
+            await self.conn.commit()
+            return cur.lastrowid or 0
 
 
 def sanitize_host_row(row: dict[str, Any]) -> dict[str, Any]:

@@ -4,7 +4,11 @@ import { api } from "../api/client";
 import { SeverityBadge } from "../components/StatusBadge";
 import type { EventLogEntry } from "../types";
 
-export function EventsPage() {
+interface EventsPageProps {
+  latestEventId?: number | null;
+}
+
+export function EventsPage({ latestEventId = null }: EventsPageProps) {
   const [items, setItems] = useState<EventLogEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [category, setCategory] = useState("all");
@@ -23,6 +27,12 @@ export function EventsPage() {
   useEffect(() => {
     void loadEvents();
   }, [loadEvents]);
+
+  useEffect(() => {
+    if (latestEventId !== null && offset === 0) {
+      void loadEvents();
+    }
+  }, [latestEventId, offset, loadEvents]);
 
   const handleClear = async () => {
     await api.clearEvents();

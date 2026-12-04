@@ -102,3 +102,39 @@ async def test_dispatcher_secret_masking_rules_and_delivery(db, event_log) -> No
         for item in logs.items:
             assert "my_real_user_key" not in item.message
             assert "my_real_api_token" not in item.message
+
+
+@pytest.mark.asyncio
+async def test_test_notification_uses_custom_name_and_disabled_provider_logs_warning(db, event_log) -> None:
+    captured_posts: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_posts.append({"url": str(request.url), "body": request.content.decode("utf-8")})
+        return httpx.Response(200, json={"status": 1, "request": "ok"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        dispatcher = NotificationDispatcher(db, event_log, http_client=client)
+
+        await db.execute("UPDATE onboarding_state SET instance_name = 'Garage Rack' WHERE id = 1")
+        await dispatcher.update_pushover_config(
+            PushoverConfigRequest(
+                enabled=False,
+                user_key="user_abc",
+                api_token="tok_xyz",
+            )
+        )
+
+        # Disabled provider skips live dispatch and logs a visible warning
+        live_res = await dispatcher.dispatch_event("ups_on_battery", "Power Outage", "UPS OB")
+        assert live_res == []
+        assert len(captured_posts) == 0
+        warn_logs = await event_log.query(category="notification", severity="warning")
+        assert any(e.event_type == "notification_skipped_disabled" for e in warn_logs.items)
+
+        # Test notification includes the custom WebNUT instance name in title & body
+        test_res = await dispatcher.send_test()
+        assert test_res.success is True
+        assert len(captured_posts) == 1
+        assert "Garage+Rack" in captured_posts[0]["body"]
+        assert "currently+disabled" in captured_posts[0]["body"]

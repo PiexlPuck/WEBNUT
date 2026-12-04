@@ -268,8 +268,18 @@ app.include_router(repeaters_router)
 
 
 @app.get("/api/health")
-async def health_check() -> dict:
-    return {"status": "ok"}
+async def health_check(request: Request) -> dict:
+    orch = getattr(request.app.state, "orchestrator", None)
+    mon = getattr(request.app.state, "host_monitor", None)
+    return {
+        "status": "ok",
+        "role": getattr(request.app.state, "role", settings.webnut_role),
+        "orchestrator_running": bool(orch and orch._poll_task and not orch._poll_task.done()),
+        "orchestrator_last_poll_at": getattr(orch, "last_poll_at", None) if orch else None,
+        "orchestrator_poll_count": getattr(orch, "poll_count", 0) if orch else 0,
+        "host_monitor_running": bool(mon and mon._task and not mon._task.done()),
+        "host_monitor_last_poll_at": getattr(mon, "last_poll_at", None) if mon else None,
+    }
 
 
 @app.get("/metrics", include_in_schema=False)

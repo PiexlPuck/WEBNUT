@@ -31,18 +31,17 @@ class HostMonitor:
         self.boot_grace_check = boot_grace_check
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
+        self.last_poll_at: str | None = None
+        self.poll_count: int = 0
 
     async def poll_once(self) -> None:
         """Poll all enabled hosts once and persist status + unfrozen pre-outage snapshot."""
-        state_row = await self.db.fetch_one("SELECT snapshot_frozen FROM orchestrator_state WHERE id = 1")
-        snapshot_frozen = bool(state_row["snapshot_frozen"]) if state_row else False
-        if self.boot_grace_check is not None and self.boot_grace_check():
-            snapshot_frozen = True
-
         hosts = await self.db.fetch_all(
             "SELECT id, ip_or_host, check_method, check_port FROM hosts WHERE enabled = 1"
         )
         if not hosts:
+            self.last_poll_at = utc_now_iso()
+            self.poll_count += 1
             return
 
         sem = asyncio.Semaphore(16)
@@ -60,60 +59,73 @@ class HostMonitor:
         results = await asyncio.gather(*(probe(h) for h in hosts))
         now = utc_now_iso()
 
-        for host_id, alive in results:
-            online_int = 1 if alive else 0
-            if snapshot_frozen:
-                if alive:
-                    await self.db.conn.execute(
-                        "UPDATE hosts SET is_online = 1, last_seen_at = ?, updated_at = ? WHERE id = ?",
-                        (now, now, host_id),
-                    )
-                else:
-                    await self.db.conn.execute(
-                        "UPDATE hosts SET is_online = 0, updated_at = ? WHERE id = ?",
-                        (now, host_id),
-                    )
-            else:
-                if alive:
-                    await self.db.conn.execute(
-                        """
-                        UPDATE hosts
-                        SET is_online = 1,
-                            last_seen_at = ?,
-                            was_online_before_outage = 1,
-                            updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (now, now, host_id),
-                    )
-                else:
-                    await self.db.conn.execute(
-                        """
-                        UPDATE hosts
-                        SET is_online = 0,
-                            was_online_before_outage = 0,
-                            updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (now, host_id),
-                    )
+        async with self.db.lock:
+            cur = await self.db.conn.execute(
+                "SELECT snapshot_frozen FROM orchestrator_state WHERE id = 1"
+            )
+            state_row = await cur.fetchone()
+            snapshot_frozen = bool(state_row["snapshot_frozen"]) if state_row else False
+            if self.boot_grace_check is not None and self.boot_grace_check():
+                snapshot_frozen = True
 
-        await self.db.conn.commit()
+            for host_id, alive in results:
+                if snapshot_frozen:
+                    if alive:
+                        await self.db.conn.execute(
+                            "UPDATE hosts SET is_online = 1, last_seen_at = ?, updated_at = ? WHERE id = ?",
+                            (now, now, host_id),
+                        )
+                    else:
+                        await self.db.conn.execute(
+                            "UPDATE hosts SET is_online = 0, updated_at = ? WHERE id = ?",
+                            (now, host_id),
+                        )
+                else:
+                    if alive:
+                        await self.db.conn.execute(
+                            """
+                            UPDATE hosts
+                            SET is_online = 1,
+                                last_seen_at = ?,
+                                was_online_before_outage = 1,
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (now, now, host_id),
+                        )
+                    else:
+                        await self.db.conn.execute(
+                            """
+                            UPDATE hosts
+                            SET is_online = 0,
+                                was_online_before_outage = 0,
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (now, host_id),
+                        )
+
+            await self.db.conn.commit()
+
+        self.last_poll_at = now
+        self.poll_count += 1
         if self.ws_hub is not None:
             all_hosts = await fetch_public_hosts(self.db)
             await self.ws_hub.broadcast("hosts", all_hosts)
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
+            interval = 30
             try:
                 await self.poll_once()
+                cfg = await self.db.fetch_one(
+                    "SELECT host_poll_interval_sec FROM orchestrator_config WHERE id = 1"
+                )
+                if cfg:
+                    interval = max(5, int(cfg["host_poll_interval_sec"]))
             except Exception as exc:
                 logger.exception("HostMonitor poll_once failed: %s", exc)
 
-            cfg = await self.db.fetch_one(
-                "SELECT host_poll_interval_sec FROM orchestrator_config WHERE id = 1"
-            )
-            interval = max(5, int(cfg["host_poll_interval_sec"])) if cfg else 30
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=float(interval))
             except asyncio.TimeoutError:

@@ -186,7 +186,9 @@ export function App() {
           />
         )}
         {effectiveTab === "notifications" && <NotificationsPage />}
-        {effectiveTab === "events" && <EventsPage />}
+        {effectiveTab === "events" && (
+          <EventsPage latestEventId={live.recentEvents[0]?.id ?? null} />
+        )}
       </ErrorBoundary>
 
       <StartupWizard

@@ -255,9 +255,13 @@ export const api = {
       body: JSON.stringify({ rules }),
     }),
   sendTestNotification: (priority = 0) =>
-    request<{ success: boolean; provider: string; status_code: number }>(
-      "/api/notifications/test",
-      {
+    request<{
+      success: boolean;
+      provider: string;
+      status_code: number;
+      provider_enabled: boolean;
+      instance_name: string;
+    }>("/api/notifications/test", {
         method: "POST",
         body: JSON.stringify({ provider_type: "pushover", priority }),
       }

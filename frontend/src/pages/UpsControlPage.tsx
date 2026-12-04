@@ -267,6 +267,19 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
     () => (capabilities?.commands ?? []).filter((c) => c.risk === "dangerous"),
     [capabilities]
   );
+  const supportedSelfTestCommands = useMemo(
+    () =>
+      (capabilities?.commands ?? []).filter(
+        (c) =>
+          ((c.category === "selftest" && !c.name.toLowerCase().includes("panel")) ||
+            c.category === "calibration") &&
+          !c.name.toLowerCase().endsWith(".stop")
+      ),
+    [capabilities]
+  );
+  const selfTestSupported = supportedSelfTestCommands.length > 0;
+  const showSelfTestScheduler = selfTestSupported || schedules.length > 0;
+  const showSelfTestReports = selfTestSupported || reportsData.reports.length > 0;
 
   const beeperCommand = useMemo(() => {
     if (supportedCmdMap.has("beeper.toggle")) return "beeper.toggle";
@@ -323,8 +336,7 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
 
   const openCreateSchedule = () => {
     const firstTestCmd =
-      (capabilities?.commands ?? []).find((c) => c.category === "selftest")?.name ??
-      "test.battery.start.quick";
+      supportedSelfTestCommands[0]?.name ?? "test.battery.start.quick";
     setEditingScheduleId(null);
     setScheduleForm({
       ups_name: selectedUps || upsNames[0] || "",
@@ -550,12 +562,14 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
   ];
 
   const scheduleTestOptions = useMemo(() => {
-    const hwTests = (capabilities?.commands ?? [])
-      .filter((c) => c.category === "selftest" || c.category === "calibration")
-      .map((c) => c.name);
-    const combined = Array.from(new Set([...hwTests, ...DEFAULT_TEST_COMMANDS]));
+    const hwTests = supportedSelfTestCommands.map((c) => c.name);
+    const base = hwTests.length > 0 ? hwTests : DEFAULT_TEST_COMMANDS;
+    const combined = Array.from(new Set(base));
+    if (scheduleForm.test_command && !combined.includes(scheduleForm.test_command)) {
+      combined.unshift(scheduleForm.test_command);
+    }
     return combined;
-  }, [capabilities]);
+  }, [supportedSelfTestCommands, scheduleForm.test_command]);
 
   const lastTestResult = currentUps?.raw_vars["ups.test.result"] ?? "—";
   const beeperStatus = currentUps?.raw_vars["ups.beeper.status"] ?? "—";
@@ -948,25 +962,28 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
       </div>
 
       {/* Self-Test Scheduler */}
-      <div className="bg-surface-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h3 className="text-base font-semibold text-white flex items-center gap-2">
-              <CalendarClock className="h-4 w-4 text-indigo-400" />
-              Self-Test Scheduler
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Schedule recurring battery self-tests with online &amp; minimum battery safety guards (UTC times).
-            </p>
+      {showSelfTestScheduler && (
+        <div className="bg-surface-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-white flex items-center gap-2">
+                <CalendarClock className="h-4 w-4 text-indigo-400" />
+                Self-Test Scheduler
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Schedule recurring battery self-tests with online &amp; minimum battery safety guards (UTC times).
+              </p>
+            </div>
+            {selfTestSupported && (
+              <button
+                onClick={openCreateSchedule}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+              >
+                <Plus className="h-4 w-4" />
+                Add Schedule
+              </button>
+            )}
           </div>
-          <button
-            onClick={openCreateSchedule}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
-          >
-            <Plus className="h-4 w-4" />
-            Add Schedule
-          </button>
-        </div>
 
         {schedules.length === 0 ? (
           <p className="text-sm text-slate-400">No self-test schedules configured yet.</p>
@@ -1049,10 +1066,12 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
             </table>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Self-Test Reports & Analytics */}
-      <div className="bg-surface-900 border border-slate-800 rounded-2xl p-5 space-y-5">
+      {showSelfTestReports && (
+        <div className="bg-surface-900 border border-slate-800 rounded-2xl p-5 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h3 className="text-base font-semibold text-white">
@@ -1193,7 +1212,8 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
             </table>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Dangerous Command Confirmation Modal */}
       <Modal

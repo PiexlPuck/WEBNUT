@@ -119,6 +119,9 @@ async def test_dry_run_drill_checks_readiness_and_precheck_skips(
     assert len(rep.steps) == 4
     assert len(rep.host_results) == 2
     dispatcher.dispatch_event.assert_called()
+    titles = [call.args[1] for call in dispatcher.dispatch_event.call_args_list]
+    assert any("[TEST — DRY RUN] Flow Drill Started" == t for t in titles)
+    assert all(t.startswith("[TEST") for t in titles)
 
     # 2. Pre-check skip when battery is below minimum
     await orch.evaluate_telemetry(_online_snapshot("OL", charge=40.0))
@@ -131,6 +134,7 @@ async def test_dry_run_drill_checks_readiness_and_precheck_skips(
     )
     assert skipped.status == "skipped"
     assert "below required minimum" in skipped.summary_message
+    assert dispatcher.dispatch_event.call_args_list[-1].args[1].startswith("[TEST — DRY RUN]")
 
 
 @pytest.mark.asyncio

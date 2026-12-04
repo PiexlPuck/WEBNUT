@@ -626,6 +626,15 @@ class SelfTestScheduler:
         initial_test_result = str(raw_vars.get("ups.test.result") or "")
 
         # Safety pre-checks
+        async def _notify_skip(skip_msg: str, rep_id: int) -> None:
+            if notify_on_fail:
+                await self.dispatcher.dispatch_event(
+                    "ups_selftest_failed",
+                    f"[TEST] UPS Self-Test Skipped ({ups_name})",
+                    f"{skip_msg} (Scheduled/manual test skipped.)",
+                    {"ups_name": ups_name, "test_command": test_command, "report_id": rep_id},
+                )
+
         if require_online:
             if ups_data is None:
                 msg = f"Skipped self-test: UPS '{ups_name}' is unreachable in live telemetry"
@@ -644,6 +653,7 @@ class SelfTestScheduler:
                     "selftest", "warning", "selftest_skipped", msg,
                     {"ups_name": ups_name, "test_command": test_command, "report_id": report.id},
                 )
+                await _notify_skip(msg, report.id)
                 return report
 
             if "OL" not in status_tokens or "OB" in status_tokens:
@@ -667,6 +677,7 @@ class SelfTestScheduler:
                     "selftest", "warning", "selftest_skipped", msg,
                     {"ups_name": ups_name, "status": status_str, "report_id": report.id},
                 )
+                await _notify_skip(msg, report.id)
                 return report
 
         if min_battery_pct > 0:
@@ -698,6 +709,7 @@ class SelfTestScheduler:
                         "report_id": report.id,
                     },
                 )
+                await _notify_skip(msg, report.id)
                 return report
 
         remote = (
@@ -747,7 +759,7 @@ class SelfTestScheduler:
                 if notify_on_fail:
                     await self.dispatcher.dispatch_event(
                         "ups_selftest_failed",
-                        f"UPS Self-Test Failed ({ups_name})",
+                        f"[TEST] UPS Self-Test Failed ({ups_name})",
                         msg,
                         {"ups_name": ups_name, "test_command": test_command, "report_id": report.id},
                     )
@@ -779,7 +791,7 @@ class SelfTestScheduler:
             if notify_on_fail:
                 await self.dispatcher.dispatch_event(
                     "ups_selftest_failed",
-                    f"UPS Self-Test Failed ({ups_name})",
+                    f"[TEST] UPS Self-Test Failed ({ups_name})",
                     msg,
                     {"ups_name": ups_name, "test_command": test_command, "report_id": report.id},
                 )
@@ -806,6 +818,13 @@ class SelfTestScheduler:
             {"ups_name": ups_name, "test_command": test_command, "report_id": report.id},
         )
         await self._broadcast_report_update(report)
+        if notify_on_complete:
+            await self.dispatcher.dispatch_event(
+                "ups_selftest_completed",
+                f"[TEST] UPS Self-Test Started ({ups_name})",
+                f"Running {trigger_type} UPS battery self-test '{test_command}' on '{ups_name}'. This is a test.",
+                {"ups_name": ups_name, "test_command": test_command, "report_id": report.id},
+            )
 
         if wait_for_completion:
             return await self._monitor_selftest(
@@ -946,14 +965,14 @@ class SelfTestScheduler:
         if final_status == "failed" and notify_on_fail:
             await self.dispatcher.dispatch_event(
                 "ups_selftest_failed",
-                f"UPS Self-Test Failed ({ups_name})",
+                f"[TEST] UPS Self-Test Failed ({ups_name})",
                 message,
                 {"ups_name": ups_name, "test_command": test_command, "report_id": report_id},
             )
         elif final_status in ("passed", "warning") and notify_on_complete:
             await self.dispatcher.dispatch_event(
                 "ups_selftest_completed",
-                f"UPS Self-Test {final_status.title()} ({ups_name})",
+                f"[TEST] UPS Self-Test {final_status.title()} ({ups_name})",
                 message,
                 {"ups_name": ups_name, "test_command": test_command, "report_id": report_id},
             )

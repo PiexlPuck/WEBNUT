@@ -670,6 +670,7 @@ class FlowDrillScheduler:
         started_at_iso: str,
     ) -> FlowDrillReportRecord:
         started_dt = _parse_iso(started_at_iso) or datetime.now(timezone.utc)
+        tag = "[TEST — DRY RUN]" if mode == "dry_run" else "[TEST — LIVE DRILL]"
         steps: list[FlowDrillStepEntry] = [
             FlowDrillStepEntry(
                 stage="precheck",
@@ -761,7 +762,7 @@ class FlowDrillScheduler:
                 if notify_on_fail:
                     await self.dispatcher.dispatch_event(
                         "flow_drill_failed",
-                        f"Flow Drill Skipped ({mode})",
+                        f"{tag} Flow Drill Skipped",
                         final.summary_message,
                         {"report_id": report_id, "mode": mode},
                     )
@@ -771,6 +772,17 @@ class FlowDrillScheduler:
                 "passed",
                 f"Pre-checks passed ({len(hosts)} host(s), UPS={ups_name or 'N/A'}, battery={battery_start}%)",
             )
+            if notify_on_complete:
+                await self.dispatcher.dispatch_event(
+                    "flow_drill_completed",
+                    f"{tag} Flow Drill Started",
+                    (
+                        f"Started {trigger_type} {'dry-run' if mode == 'dry_run' else 'live'} flow drill test "
+                        f"for {len(hosts)} host(s) on UPS '{ups_name or 'N/A'}' (battery: {battery_start}%). "
+                        "This is a test."
+                    ),
+                    {"report_id": report_id, "mode": mode},
+                )
 
             nut_ips = self._connected_nut_ips()
 
@@ -909,14 +921,14 @@ class FlowDrillScheduler:
                 if overall == "failed" and notify_on_fail:
                     await self.dispatcher.dispatch_event(
                         "flow_drill_failed",
-                        "Flow Drill Dry-Run Failed",
+                        f"{tag} Flow Drill Failed",
                         summary_msg,
                         {"report_id": report_id, "mode": mode},
                     )
                 elif overall != "failed" and notify_on_complete:
                     await self.dispatcher.dispatch_event(
                         "flow_drill_completed",
-                        f"Flow Drill Dry-Run ({overall.upper()})",
+                        f"{tag} Flow Drill ({overall.upper()})",
                         summary_msg,
                         {"report_id": report_id, "mode": mode},
                     )
@@ -1234,14 +1246,14 @@ class FlowDrillScheduler:
             if overall == "failed" and notify_on_fail:
                 await self.dispatcher.dispatch_event(
                     "flow_drill_failed",
-                    "Live Flow Drill Failed",
+                    f"{tag} Flow Drill Failed",
                     summary_msg,
                     {"report_id": report_id, "mode": mode},
                 )
             elif overall != "failed" and notify_on_complete:
                 await self.dispatcher.dispatch_event(
                     "flow_drill_completed",
-                    f"Live Flow Drill ({overall.upper()})",
+                    f"{tag} Flow Drill ({overall.upper()})",
                     summary_msg,
                     {"report_id": report_id, "mode": mode},
                 )
@@ -1293,7 +1305,7 @@ class FlowDrillScheduler:
             if notify_on_fail:
                 await self.dispatcher.dispatch_event(
                     "flow_drill_failed",
-                    "Flow Drill Error",
+                    f"{tag} Flow Drill Error",
                     final.summary_message,
                     {"report_id": report_id, "mode": mode},
                 )

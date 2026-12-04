@@ -1048,6 +1048,7 @@ class RecoveryOrchestrator:
         host: dict,
         track_retries: bool = True,
         dry_run: bool = False,
+        is_test: bool = False,
     ) -> bool:
         host_id = int(host["id"])
         name = str(host["name"])
@@ -1058,6 +1059,8 @@ class RecoveryOrchestrator:
         boot_timeout = float(host["boot_timeout_sec"])
         retry_interval = float(host["retry_interval_sec"])
         max_retries = int(host["max_retries"]) if track_retries else 1
+        test_prefix = "[TEST] " if is_test else ""
+        test_suffix = " (Test run)" if is_test else ""
 
         for attempt in range(1, max_retries + 1):
             now = utc_now_iso()
@@ -1142,8 +1145,8 @@ class RecoveryOrchestrator:
                 )
                 await self.dispatcher.dispatch_event(
                     "host_wake_failed",
-                    f"Wake Failed: {name}",
-                    err_msg,
+                    f"{test_prefix}Wake Failed: {name}",
+                    f"{err_msg}{test_suffix}",
                 )
                 await self._broadcast_hosts()
                 return False
@@ -1177,8 +1180,8 @@ class RecoveryOrchestrator:
                     )
                     await self.dispatcher.dispatch_event(
                         "host_wake_succeeded",
-                        f"Host Online: {name}",
-                        f"'{name}' ({ip_or_host}) woke and verified online (attempt {attempt}/{max_retries}).",
+                        f"{test_prefix}Host Online: {name}",
+                        f"'{name}' ({ip_or_host}) woke and verified online (attempt {attempt}/{max_retries}).{test_suffix}",
                     )
                     await self._broadcast_hosts()
                     return True
@@ -1208,8 +1211,8 @@ class RecoveryOrchestrator:
                 )
                 await self.dispatcher.dispatch_event(
                     "host_wake_retrying",
-                    f"Retrying Wake: {name} ({attempt}/{max_retries})",
-                    f"'{name}' did not come online after {int(boot_timeout)}s. Waiting {int(retry_interval)}s before retry {attempt + 1}/{max_retries}.",
+                    f"{test_prefix}Retrying Wake: {name} ({attempt}/{max_retries})",
+                    f"'{name}' did not come online after {int(boot_timeout)}s. Waiting {int(retry_interval)}s before retry {attempt + 1}/{max_retries}.{test_suffix}",
                 )
                 await self._broadcast_hosts()
                 await asyncio.sleep(retry_interval)
@@ -1232,8 +1235,8 @@ class RecoveryOrchestrator:
                 )
                 await self.dispatcher.dispatch_event(
                     "host_wake_failed",
-                    f"WAKE FAILED: {name}",
-                    f"'{name}' ({ip_or_host}) remained unreachable after {max_retries} wake attempt(s).",
+                    f"{test_prefix}WAKE FAILED: {name}",
+                    f"'{name}' ({ip_or_host}) remained unreachable after {max_retries} wake attempt(s).{test_suffix}",
                 )
                 await self._broadcast_hosts()
                 return False
@@ -1241,7 +1244,10 @@ class RecoveryOrchestrator:
         return False
 
     async def run_recovery_sequence(
-        self, dry_run: bool = False, target_host_ids: list[int] | None = None
+        self,
+        dry_run: bool = False,
+        target_host_ids: list[int] | None = None,
+        is_test: bool = False,
     ) -> None:
         """Execute staged battery-threshold + staggered WoL recovery sequence."""
         cancelled = False
@@ -1363,7 +1369,9 @@ class RecoveryOrchestrator:
                             await asyncio.sleep(float(delay))
                     dispatched_count += 1
                     task = asyncio.create_task(
-                        self._wake_single_host(host, track_retries=True, dry_run=dry_run),
+                        self._wake_single_host(
+                            host, track_retries=True, dry_run=dry_run, is_test=is_test
+                        ),
                         name=f"wake-host-{host['id']}",
                     )
                     worker_tasks.append(task)
@@ -1378,6 +1386,12 @@ class RecoveryOrchestrator:
                 f"{'[DRY RUN] ' if dry_run else ''}Recovery sequence completed for {len(eligible)} eligible host(s)",
                 {"dry_run": dry_run, "eligible_count": len(eligible)},
             )
+            if is_test and dry_run:
+                await self.dispatcher.dispatch_event(
+                    "wake_sequence_started",
+                    "[TEST — DRY RUN] Recovery Test Completed",
+                    f"Dry-run recovery test completed for {len(eligible)} host(s). This was a test — no WoL packets were sent.",
+                )
         except asyncio.CancelledError:
             cancelled = True
             for t in worker_tasks:
@@ -1403,7 +1417,9 @@ class RecoveryOrchestrator:
                 await self._broadcast_state()
                 await self._broadcast_hosts()
 
-    async def manual_wake_host(self, host_id: int, track_retries: bool = True) -> None:
+    async def manual_wake_host(
+        self, host_id: int, track_retries: bool = True, is_test: bool = False
+    ) -> None:
         """Trigger an immediate wake (with optional auto-retry) for a single host."""
         host = await self.db.fetch_one("SELECT * FROM hosts WHERE id = ?", (host_id,))
         if host is None:
@@ -1418,7 +1434,9 @@ class RecoveryOrchestrator:
                 pass
 
         async def _runner() -> None:
-            await self._wake_single_host(host, track_retries=track_retries, dry_run=False)
+            await self._wake_single_host(
+                host, track_retries=track_retries, dry_run=False, is_test=is_test
+            )
 
         self._manual_tasks[host_id] = asyncio.create_task(_runner(), name=f"manual-wake-{host_id}")
 
@@ -1500,7 +1518,7 @@ class RecoveryOrchestrator:
 
         started_live_wake = False
         if not dry_run:
-            await self.manual_wake_host(host_id, track_retries=True)
+            await self.manual_wake_host(host_id, track_retries=True, is_test=True)
             started_live_wake = True
             notes.append("Dispatched live WoL magic packet test with retry verification loop.")
         else:
@@ -1520,6 +1538,23 @@ class RecoveryOrchestrator:
                 "started_live_wake": started_live_wake,
             },
         )
+        if dry_run:
+            await self.dispatcher.dispatch_event(
+                "wake_sequence_started",
+                f"[TEST — DRY RUN] Host Test: {host['name']}",
+                (
+                    f"Reachable: {'Online' if reachable else 'Offline'} • "
+                    f"NUT Stream '{vname}': {'Connected' if nut_connected else 'Not connected'} • "
+                    f"Battery ready: {'Yes' if would_wake else 'No'}. "
+                    "This is a dry-run test — no WoL magic packet was sent."
+                ),
+            )
+        else:
+            await self.dispatcher.dispatch_event(
+                "wake_sequence_started",
+                f"[TEST — LIVE] Host WoL Test Started: {host['name']}",
+                f"This is a live test run for '{host['name']}' ({host_ip}) — sending WoL magic packets and monitoring boot.",
+            )
 
         return {
             "host_id": host_id,
@@ -1574,9 +1609,14 @@ class RecoveryOrchestrator:
             f"Triggered {scope_label} recovery test run ({'dry-run' if dry_run else 'live'})",
             {"dry_run": dry_run, "scope": scope, "host_ids": clean_ids},
         )
+        await self.dispatcher.dispatch_event(
+            "wake_sequence_started",
+            f"[TEST — {'DRY RUN' if dry_run else 'LIVE'}] Recovery Test Started",
+            f"This is a {'dry-run' if dry_run else 'live'} recovery test for {scope_label}.",
+        )
         await self._broadcast_state()
         self._recovery_task = asyncio.create_task(
-            self.run_recovery_sequence(dry_run=dry_run, target_host_ids=target_ids),
+            self.run_recovery_sequence(dry_run=dry_run, target_host_ids=target_ids, is_test=True),
             name="simulated-recovery",
         )
         return await self.get_state()

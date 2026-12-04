@@ -447,3 +447,62 @@ async def test_stabilizing_return_to_ob_alerts_and_empty_wake_warns(db, event_lo
     await orch.run_recovery_sequence(dry_run=False)
     logs = await event_log.query(category="orchestrator", severity="warning")
     assert any(item.event_type == "wake_sequence_empty" for item in logs.items)
+
+
+@pytest.mark.asyncio
+async def test_test_runs_and_simulations_emit_explicit_test_notifications(db, event_log) -> None:
+    host_id = await _insert_host(
+        db,
+        name="workstation",
+        ip="10.0.0.55",
+        mac="AA:11:22:33:44:88",
+        was_online=1,
+        always_wake=1,
+        boot_timeout=1,
+        max_retries=1,
+    )
+    dispatched: list[tuple[str, str, str]] = []
+
+    class _RecordingDispatcher(NotificationDispatcher):
+        async def dispatch_event(self, event_type: str, title: str, body: str, metadata=None):
+            dispatched.append((event_type, title, body))
+            return []
+
+    online_ips: set[str] = set()
+
+    def fake_wol(mac: str, _bcast: str | None) -> list[str]:
+        online_ips.add("10.0.0.55")
+        return ["255.255.255.255:9"]
+
+    async def fake_reach(ip: str, _m: str, _p: int | None, _t: float) -> bool:
+        return ip in online_ips
+
+    orch = RecoveryOrchestrator(
+        db,
+        NutTcpClient(),
+        _RecordingDispatcher(db, event_log),
+        event_log,
+        reachability_fn=fake_reach,
+        wol_sender=fake_wol,
+        check_poll_step=0.01,
+    )
+
+    # 1. Dry-run individual host test emits [TEST — DRY RUN]
+    await orch.test_run_host(host_id, dry_run=True)
+    assert any("[TEST" in title and "DRY RUN" in title for _, title, _ in dispatched)
+
+    # 2. Live individual host test emits [TEST — LIVE] start + [TEST] completion
+    dispatched.clear()
+    await orch.test_run_host(host_id, dry_run=False)
+    if host_id in orch._manual_tasks:
+        await orch._manual_tasks[host_id]
+    assert any("[TEST — LIVE]" in title for _, title, _ in dispatched)
+    assert any(evt == "host_wake_succeeded" and title.startswith("[TEST]") for evt, title, _ in dispatched)
+
+    # 3. Bulk dry-run recovery simulation emits start & completed test notifications
+    dispatched.clear()
+    await orch.simulate_recovery(dry_run=True, scope="bulk")
+    if orch._recovery_task is not None:
+        await orch._recovery_task
+    assert len(dispatched) >= 2
+    assert all("[TEST" in title for _, title, _ in dispatched)

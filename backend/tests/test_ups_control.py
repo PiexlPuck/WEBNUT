@@ -345,6 +345,13 @@ async def test_migration_v9_and_selftest_scheduler_flow(db, event_log) -> None:
             }
         )
         dispatcher = NotificationDispatcher(db, event_log)
+        dispatched: list[tuple[str, str, str]] = []
+
+        async def _capture_dispatch(event_type: str, title: str, body: str, metadata=None):
+            dispatched.append((event_type, title, body))
+            return []
+
+        dispatcher.dispatch_event = _capture_dispatch  # type: ignore[method-assign]
         scheduler = SelfTestScheduler(
             db,
             client,
@@ -440,6 +447,12 @@ async def test_migration_v9_and_selftest_scheduler_flow(db, event_log) -> None:
         assert reports_resp.summary.avg_battery_drop == 3.0
         assert reports_resp.summary.last_passed_at is not None
 
+        # Verify skip, start, and completion notifications all clearly state [TEST]
+        titles = [t for _, t, _ in dispatched]
+        assert any("Skipped" in t and t.startswith("[TEST]") for t in titles)
+        assert any("Started" in t and t.startswith("[TEST]") for t in titles)
+        assert any("Passed" in t and t.startswith("[TEST]") for t in titles)
+
         await scheduler.stop()
     finally:
         await srv.stop()
@@ -479,6 +492,13 @@ async def test_control_api_endpoints_and_dangerous_guard(db, event_log) -> None:
             }
         )
         dispatcher = NotificationDispatcher(db, event_log)
+        dispatched: list[tuple[str, str, str]] = []
+
+        async def _capture_dispatch(event_type: str, title: str, body: str, metadata=None):
+            dispatched.append((event_type, title, body))
+            return []
+
+        dispatcher.dispatch_event = _capture_dispatch  # type: ignore[method-assign]
         scheduler = SelfTestScheduler(
             db,
             client,

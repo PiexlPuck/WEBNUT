@@ -142,6 +142,7 @@ class RecoveryOrchestrator:
             host_poll_interval_sec=int(row["host_poll_interval_sec"]),
             ups_poll_interval_sec=int(row["ups_poll_interval_sec"]),
             auto_recovery_enabled=bool(row["auto_recovery_enabled"]),
+            recovery_trigger_mode=row.get("recovery_trigger_mode") or "always_on_ob",
             disconnect_policy=row.get("disconnect_policy") or "keep_running",
             disconnect_grace_sec=int(row.get("disconnect_grace_sec", 600)),
             repeater_enabled=bool(row.get("repeater_enabled", 1)),
@@ -162,6 +163,7 @@ class RecoveryOrchestrator:
                 host_poll_interval_sec = ?,
                 ups_poll_interval_sec = ?,
                 auto_recovery_enabled = ?,
+                recovery_trigger_mode = ?,
                 disconnect_policy = ?,
                 disconnect_grace_sec = ?,
                 repeater_enabled = ?,
@@ -179,6 +181,7 @@ class RecoveryOrchestrator:
                 cfg.host_poll_interval_sec,
                 cfg.ups_poll_interval_sec,
                 1 if cfg.auto_recovery_enabled else 0,
+                cfg.recovery_trigger_mode,
                 cfg.disconnect_policy,
                 cfg.disconnect_grace_sec,
                 1 if cfg.repeater_enabled else 0,
@@ -236,6 +239,7 @@ class RecoveryOrchestrator:
             disconnect_elapsed_sec=disc_elapsed,
             snapshot_frozen=bool(row["snapshot_frozen"]),
             is_dry_run=bool(row["is_dry_run"]),
+            shutdown_triggered_during_outage=bool(row.get("shutdown_triggered_during_outage", 0)),
             stability_remaining_sec=remaining,
             updated_at=row["updated_at"],
         )
@@ -274,6 +278,18 @@ class RecoveryOrchestrator:
                 (now,),
             )
 
+        if row["state"] == "ON_BATTERY" and cfg.cold_start_resume_recovery and not bool(row.get("is_dry_run")):
+            await self.db.execute(
+                """
+                UPDATE orchestrator_state
+                SET shutdown_triggered_during_outage = 1,
+                    snapshot_frozen = 1,
+                    updated_at = ?
+                WHERE id = 1
+                """,
+                (now,),
+            )
+
         if row["state"] in ("RECOVERING", "STABILIZING"):
             prev_state = row["state"]
             is_dry_run = bool(row.get("is_dry_run"))
@@ -286,6 +302,7 @@ class RecoveryOrchestrator:
                         recovery_started_at = NULL,
                         snapshot_frozen = 1,
                         is_dry_run = 0,
+                        shutdown_triggered_during_outage = 1,
                         updated_at = ?
                     WHERE id = 1
                     """,
@@ -307,6 +324,7 @@ class RecoveryOrchestrator:
                         recovery_started_at = NULL,
                         snapshot_frozen = 0,
                         is_dry_run = 0,
+                        shutdown_triggered_during_outage = 0,
                         updated_at = ?
                     WHERE id = 1
                     """,
@@ -358,10 +376,12 @@ class RecoveryOrchestrator:
         if mode == "disabled":
             return
 
+        triggered_now = False
         current_forced = self._host_shutdown_forced.get(hid)
         if not current_forced or current_forced[0] != "OB LB FSD":
             if mode in ("nut_stream", "both"):
                 self._host_shutdown_forced[hid] = ("OB LB FSD", reason)
+                triggered_now = True
                 await self.event_log.record(
                     "orchestrator",
                     "warning",
@@ -386,6 +406,8 @@ class RecoveryOrchestrator:
                     sudo_pw,
                     str(host.get("ssh_shutdown_cmd") or "sudo -S shutdown -h now"),
                 )
+                if ok:
+                    triggered_now = True
                 await self.event_log.record(
                     "orchestrator",
                     "warning" if ok else "error",
@@ -393,6 +415,17 @@ class RecoveryOrchestrator:
                     f"SSH fallback shutdown for '{name}': {detail}",
                     {"host_id": hid, "ok": ok, "reason": reason},
                 )
+
+        if triggered_now:
+            await self.db.execute(
+                """
+                UPDATE orchestrator_state
+                SET shutdown_triggered_during_outage = 1,
+                    updated_at = ?
+                WHERE id = 1
+                """,
+                (utc_now_iso(),),
+            )
 
     async def _evaluate_host_policies_matrix(
         self,
@@ -660,6 +693,7 @@ class RecoveryOrchestrator:
         is_ob = "OB" in tokens
         is_ol = "OL" in tokens
         is_lb = "LB" in tokens
+        is_fsd = "FSD" in tokens
 
         # Low Battery alert
         if is_lb and not self._low_battery_notified:
@@ -697,10 +731,11 @@ class RecoveryOrchestrator:
                         recovery_started_at = NULL,
                         snapshot_frozen = 1,
                         is_dry_run = 0,
+                        shutdown_triggered_during_outage = ?,
                         updated_at = ?
                     WHERE id = 1
                     """,
-                    (status_str, now, now),
+                    (status_str, now, 1 if (is_lb or is_fsd) else 0, now),
                 )
                 eligible_rows = await self.db.fetch_all(
                     """
@@ -739,10 +774,14 @@ class RecoveryOrchestrator:
                     SET state = 'ON_BATTERY',
                         last_ups_status = ?,
                         stabilizing_started_at = NULL,
+                        shutdown_triggered_during_outage = CASE
+                            WHEN ? = 1 THEN 1
+                            ELSE shutdown_triggered_during_outage
+                        END,
                         updated_at = ?
                     WHERE id = 1
                     """,
-                    (status_str, now),
+                    (status_str, 1 if (is_lb or is_fsd) else 0, now),
                 )
                 await self.event_log.record(
                     "orchestrator",
@@ -778,10 +817,14 @@ class RecoveryOrchestrator:
                         last_ups_status = ?,
                         stabilizing_started_at = NULL,
                         recovery_started_at = NULL,
+                        shutdown_triggered_during_outage = CASE
+                            WHEN ? = 1 THEN 1
+                            ELSE shutdown_triggered_during_outage
+                        END,
                         updated_at = ?
                     WHERE id = 1
                     """,
-                    (status_str, now),
+                    (status_str, 1 if (is_lb or is_fsd) else 0, now),
                 )
                 await self.event_log.record(
                     "orchestrator",
@@ -801,8 +844,17 @@ class RecoveryOrchestrator:
                 return
 
             await self.db.execute(
-                "UPDATE orchestrator_state SET last_ups_status = ?, updated_at = ? WHERE id = 1",
-                (status_str, now),
+                """
+                UPDATE orchestrator_state
+                SET last_ups_status = ?,
+                    shutdown_triggered_during_outage = CASE
+                        WHEN ? = 1 THEN 1
+                        ELSE shutdown_triggered_during_outage
+                    END,
+                    updated_at = ?
+                WHERE id = 1
+                """,
+                (status_str, 1 if (is_lb or is_fsd) else 0, now),
             )
             await self._evaluate_on_battery_policies(charge, is_lb, ob_elapsed, ups_list, ups_name)
             return
@@ -829,7 +881,24 @@ class RecoveryOrchestrator:
                         f"UPS is back online (battery charge: {charge}%).",
                     )
 
-                if not cfg.auto_recovery_enabled:
+                shutdown_triggered = bool(state_row.get("shutdown_triggered_during_outage"))
+                skip_no_shutdown = (
+                    cfg.auto_recovery_enabled
+                    and cfg.recovery_trigger_mode == "only_after_shutdown"
+                    and not shutdown_triggered
+                )
+                if not cfg.auto_recovery_enabled or skip_no_shutdown:
+                    if skip_no_shutdown:
+                        await self.event_log.record(
+                            "orchestrator",
+                            "info",
+                            "recovery_skipped_no_shutdown",
+                            f"Utility power restored on '{ups_name}' without Low Battery or host shutdown triggered; skipping WoL recovery per policy",
+                            {
+                                "ups": ups_name,
+                                "recovery_trigger_mode": cfg.recovery_trigger_mode,
+                            },
+                        )
                     await self.db.execute(
                         """
                         UPDATE orchestrator_state
@@ -837,6 +906,7 @@ class RecoveryOrchestrator:
                             last_ups_status = ?,
                             stabilizing_started_at = NULL,
                             snapshot_frozen = 0,
+                            shutdown_triggered_during_outage = 0,
                             updated_at = ?
                         WHERE id = 1
                         """,
@@ -1409,6 +1479,7 @@ class RecoveryOrchestrator:
                         recovery_started_at = NULL,
                         snapshot_frozen = 0,
                         is_dry_run = 0,
+                        shutdown_triggered_during_outage = 0,
                         updated_at = ?
                     WHERE id = 1
                     """,

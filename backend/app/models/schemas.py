@@ -507,6 +507,9 @@ class RecordedClientConfigDetail(RecordedClientConfigSummary):
 
 # --- Orchestrator Models ---
 
+RecoveryTriggerMode = Literal["always_on_ob", "only_after_shutdown"]
+
+
 class OrchestratorConfigModel(BaseModel):
     monitored_ups: str = Field(default="", max_length=64)
     min_battery_charge: float = Field(default=25.0, ge=0.0, le=100.0)
@@ -514,6 +517,7 @@ class OrchestratorConfigModel(BaseModel):
     host_poll_interval_sec: int = Field(default=30, ge=5, le=3600)
     ups_poll_interval_sec: int = Field(default=5, ge=1, le=300)
     auto_recovery_enabled: bool = True
+    recovery_trigger_mode: RecoveryTriggerMode = "always_on_ob"
     disconnect_policy: Literal["keep_running", "shutdown_after_grace"] = "keep_running"
     disconnect_grace_sec: int = Field(default=600, ge=0, le=86400)
     repeater_enabled: bool = True
@@ -533,6 +537,7 @@ class OrchestratorStateModel(BaseModel):
     disconnect_elapsed_sec: int = 0
     snapshot_frozen: bool
     is_dry_run: bool
+    shutdown_triggered_during_outage: bool = False
     stability_remaining_sec: int = 0
     updated_at: str
 

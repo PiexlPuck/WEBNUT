@@ -506,3 +506,99 @@ async def test_test_runs_and_simulations_emit_explicit_test_notifications(db, ev
         await orch._recovery_task
     assert len(dispatched) >= 2
     assert all("[TEST" in title for _, title, _ in dispatched)
+
+
+@pytest.mark.asyncio
+async def test_only_after_shutdown_recovery_trigger_mode(db, event_log) -> None:
+    # Migration v15 defaults
+    cfg_row = await db.fetch_one("SELECT recovery_trigger_mode FROM orchestrator_config WHERE id = 1")
+    assert cfg_row is not None
+    assert cfg_row["recovery_trigger_mode"] == "always_on_ob"
+
+    host_id = await _insert_host(
+        db,
+        name="pve-node",
+        ip="10.0.0.70",
+        mac="AA:BB:CC:11:22:70",
+        was_online=1,
+        always_wake=0,
+        boot_timeout=1,
+        max_retries=1,
+    )
+    await db.execute(
+        """
+        UPDATE hosts
+        SET shutdown_mode = 'nut_stream', shutdown_battery_pct = 50.0
+        WHERE id = ?
+        """,
+        (host_id,),
+    )
+    await db.execute(
+        """
+        UPDATE orchestrator_config
+        SET min_battery_charge = 25.0,
+            stability_hold_sec = 0,
+            recovery_trigger_mode = 'only_after_shutdown'
+        WHERE id = 1
+        """
+    )
+
+    sent_packets: list[str] = []
+    online_ips: set[str] = set()
+
+    def fake_wol(mac: str, _bcast: str | None) -> list[str]:
+        sent_packets.append(mac)
+        online_ips.add("10.0.0.70")
+        return ["255.255.255.255:9"]
+
+    async def fake_reach(ip: str, _m: str, _p: int | None, _t: float) -> bool:
+        return ip in online_ips
+
+    orch = RecoveryOrchestrator(
+        db,
+        NutTcpClient(),
+        NotificationDispatcher(db, event_log),
+        event_log,
+        reachability_fn=fake_reach,
+        wol_sender=fake_wol,
+        check_poll_step=0.01,
+    )
+
+    # 1. Brief OB (75% battery, above 50% host threshold, no LB/FSD) -> OL skips WoL
+    await orch.evaluate_telemetry(_snapshot("OB DISCHRG", charge=75.0))
+    st_ob = await orch.get_state()
+    assert st_ob.state == "ON_BATTERY"
+    assert st_ob.shutdown_triggered_during_outage is False
+
+    await orch.evaluate_telemetry(_snapshot("OL CHRG", charge=76.0))
+    st_ol = await orch.get_state()
+    assert st_ol.state == "NORMAL"
+    assert sent_packets == []
+    skip_logs = await event_log.query(category="orchestrator")
+    assert any(item.event_type == "recovery_skipped_no_shutdown" for item in skip_logs.items)
+
+    # 2. OB reaching Low Battery (LB) triggers recovery on OL
+    await orch.evaluate_telemetry(_snapshot("OB LB", charge=18.0))
+    assert (await orch.get_state()).shutdown_triggered_during_outage is True
+    await orch.evaluate_telemetry(_snapshot("OL CHRG", charge=30.0))
+    if orch._recovery_task is not None:
+        await orch._recovery_task
+    assert sent_packets == ["AA:BB:CC:11:22:70"]
+    assert (await orch.get_state()).shutdown_triggered_during_outage is False
+
+    # 3. Host threshold shutdown triggered during OB (no UPS LB) also allows recovery on OL
+    sent_packets.clear()
+    online_ips.clear()
+    await orch.evaluate_telemetry(_snapshot("OB DISCHRG", charge=45.0))
+    assert (await orch.get_state()).shutdown_triggered_during_outage is True
+    await orch.evaluate_telemetry(_snapshot("OL CHRG", charge=60.0))
+    if orch._recovery_task is not None:
+        await orch._recovery_task
+    assert sent_packets == ["AA:BB:CC:11:22:70"]
+
+    # 4. Cold-start reboot while ON_BATTERY marks shutdown_triggered_during_outage=1 so OL resumes
+    await db.execute(
+        "UPDATE orchestrator_state SET state = 'ON_BATTERY', shutdown_triggered_during_outage = 0 WHERE id = 1"
+    )
+    await orch.reconcile_on_startup()
+    assert (await orch.get_state()).shutdown_triggered_during_outage is True

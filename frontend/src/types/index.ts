@@ -332,6 +332,8 @@ export interface ArpLookupResponse {
   source: string;
 }
 
+export type RecoveryTriggerMode = "always_on_ob" | "only_after_shutdown";
+
 export interface OrchestratorConfig {
   monitored_ups: string;
   min_battery_charge: number;
@@ -339,6 +341,7 @@ export interface OrchestratorConfig {
   host_poll_interval_sec: number;
   ups_poll_interval_sec: number;
   auto_recovery_enabled: boolean;
+  recovery_trigger_mode: RecoveryTriggerMode;
   disconnect_policy: "keep_running" | "shutdown_after_grace";
   disconnect_grace_sec: number;
   repeater_enabled: boolean;
@@ -358,6 +361,7 @@ export interface OrchestratorState {
   disconnect_elapsed_sec: number;
   snapshot_frozen: boolean;
   is_dry_run: boolean;
+  shutdown_triggered_during_outage?: boolean;
   stability_remaining_sec: number;
   updated_at: string;
 }

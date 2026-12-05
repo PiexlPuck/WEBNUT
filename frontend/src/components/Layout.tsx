@@ -65,24 +65,90 @@ interface LayoutProps {
   children: ReactNode;
 }
 
-const MAIN_NAV_ITEMS: { id: NavTab; label: string; icon: typeof Activity }[] = [
-  { id: "dashboard", label: "Overview", icon: Activity },
-  { id: "nut", label: "UPS Setup", icon: Settings2 },
-  { id: "repeaters", label: "Repeaters", icon: Radio },
-  { id: "control", label: "UPS Control", icon: Sliders },
-  { id: "hosts", label: "Managed Hosts", icon: Server },
-  { id: "drills", label: "Flow Drills", icon: FlaskConical },
-  { id: "clients", label: "Client Setup", icon: Link2 },
-  { id: "recorded_configs", label: "Saved Configs", icon: FolderArchive },
-  { id: "integrations", label: "Integrations", icon: LayoutGrid },
-  { id: "notifications", label: "Alerts", icon: Bell },
-  { id: "events", label: "Activity Log", icon: FileText },
+interface NavGroup {
+  id: string;
+  label: string;
+  icon: typeof Activity;
+  defaultTab: NavTab;
+  tabs: { id: NavTab; label: string; icon: typeof Activity }[];
+}
+
+const MAIN_NAV_GROUPS: NavGroup[] = [
+  {
+    id: "overview",
+    label: "Overview",
+    icon: Activity,
+    defaultTab: "dashboard",
+    tabs: [{ id: "dashboard", label: "Overview", icon: Activity }],
+  },
+  {
+    id: "ups_power",
+    label: "UPS & Power",
+    icon: Settings2,
+    defaultTab: "nut",
+    tabs: [
+      { id: "nut", label: "UPS Setup", icon: Settings2 },
+      { id: "control", label: "UPS Control", icon: Sliders },
+      { id: "repeaters", label: "Repeaters", icon: Radio },
+    ],
+  },
+  {
+    id: "hosts_recovery",
+    label: "Hosts & Recovery",
+    icon: Server,
+    defaultTab: "hosts",
+    tabs: [
+      { id: "hosts", label: "Managed Hosts", icon: Server },
+      { id: "clients", label: "Client Setup", icon: Link2 },
+      { id: "recorded_configs", label: "Saved Configs", icon: FolderArchive },
+      { id: "drills", label: "Flow Drills", icon: FlaskConical },
+    ],
+  },
+  {
+    id: "integrations",
+    label: "Integrations",
+    icon: LayoutGrid,
+    defaultTab: "integrations",
+    tabs: [{ id: "integrations", label: "Integrations", icon: LayoutGrid }],
+  },
+  {
+    id: "alerts",
+    label: "Alerts",
+    icon: Bell,
+    defaultTab: "notifications",
+    tabs: [{ id: "notifications", label: "Alerts", icon: Bell }],
+  },
+  {
+    id: "events",
+    label: "Activity Log",
+    icon: FileText,
+    defaultTab: "events",
+    tabs: [{ id: "events", label: "Activity Log", icon: FileText }],
+  },
 ];
 
-const REPEATER_NAV_ITEMS: { id: NavTab; label: string; icon: typeof Activity }[] = [
-  { id: "repeater_link", label: "Main Link", icon: Radio },
-  { id: "nut", label: "UPS Setup", icon: Settings2 },
-  { id: "events", label: "Local Logs", icon: FileText },
+const REPEATER_NAV_GROUPS: NavGroup[] = [
+  {
+    id: "repeater_link",
+    label: "Main Link",
+    icon: Radio,
+    defaultTab: "repeater_link",
+    tabs: [{ id: "repeater_link", label: "Main Link", icon: Radio }],
+  },
+  {
+    id: "nut",
+    label: "UPS Setup",
+    icon: Settings2,
+    defaultTab: "nut",
+    tabs: [{ id: "nut", label: "UPS Setup", icon: Settings2 }],
+  },
+  {
+    id: "events",
+    label: "Local Logs",
+    icon: FileText,
+    defaultTab: "events",
+    tabs: [{ id: "events", label: "Local Logs", icon: FileText }],
+  },
 ];
 
 export function Layout({
@@ -102,7 +168,9 @@ export function Layout({
   onCheckUpdates,
   children,
 }: LayoutProps) {
-  const navItems = role === "repeater" ? REPEATER_NAV_ITEMS : MAIN_NAV_ITEMS;
+  const navGroups = role === "repeater" ? REPEATER_NAV_GROUPS : MAIN_NAV_GROUPS;
+  const activeGroup =
+    navGroups.find((g) => g.tabs.some((t) => t.id === activeTab)) ?? navGroups[0];
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [renameModalOpen, setRenameModalOpen] = useState(false);
@@ -195,7 +263,7 @@ export function Layout({
               className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-              <span>v{versionStatus?.current_version ?? "2.5.4"}</span>
+              <span>v{versionStatus?.current_version ?? "2.6.0"}</span>
             </button>
             <span
               title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
@@ -212,21 +280,36 @@ export function Layout({
         </div>
 
         <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto lg:flex-1 lg:overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
+          {navGroups.map((group) => {
+            const Icon = group.icon;
+            const active = activeGroup.id === group.id;
             return (
               <button
-                key={item.id}
-                onClick={() => onSelectTab(item.id)}
-                className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                key={group.id}
+                onClick={() => {
+                  if (!group.tabs.some((t) => t.id === activeTab)) {
+                    onSelectTab(group.defaultTab);
+                  }
+                }}
+                className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                   active
                     ? "bg-indigo-600/20 text-indigo-300 border border-indigo-500/30"
                     : "text-slate-400 hover:text-slate-100 hover:bg-surface-800/70 border border-transparent"
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{group.label}</span>
+                </span>
+                {group.tabs.length > 1 && (
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                      active ? "bg-indigo-500/25 text-indigo-200" : "bg-surface-800 text-slate-500"
+                    }`}
+                  >
+                    {group.tabs.length}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -291,7 +374,7 @@ export function Layout({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-400 font-mono">
-                  v{versionStatus?.current_version ?? "2.5.4"}
+                  v{versionStatus?.current_version ?? "2.6.0"}
                 </span>
                 {versionStatus?.update_available && (
                   <span
@@ -401,6 +484,29 @@ export function Layout({
                 <X className="h-4 w-4" />
               </button>
             </div>
+          </div>
+        )}
+        {activeGroup.tabs.length > 1 && (
+          <div className="mb-6 flex flex-wrap items-center gap-1.5 rounded-xl bg-surface-900/90 border border-slate-800 p-1.5">
+            {activeGroup.tabs.map((tab) => {
+              const SubIcon = tab.icon;
+              const isSubActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onSelectTab(tab.id)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                    isSubActive
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-slate-400 hover:text-white hover:bg-surface-800"
+                  }`}
+                >
+                  <SubIcon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
         )}
         {children}

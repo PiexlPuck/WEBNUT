@@ -83,6 +83,7 @@ export function HostsPage({
     host_poll_interval_sec: 30,
     ups_poll_interval_sec: 5,
     auto_recovery_enabled: true,
+    recovery_trigger_mode: "always_on_ob",
     disconnect_policy: "keep_running",
     disconnect_grace_sec: 600,
     repeater_enabled: true,
@@ -490,6 +491,71 @@ export function HostsPage({
           </div>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-800/70">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Outage Recovery Policy (OB &rarr; OL)
+            </label>
+            <select
+              value={policy.recovery_trigger_mode}
+              onChange={(e) =>
+                setPolicy({
+                  ...policy,
+                  recovery_trigger_mode: e.target.value as OrchestratorConfig["recovery_trigger_mode"],
+                })
+              }
+              className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+            >
+              <option value="always_on_ob">Try starting hosts anyway (any OB &rarr; OL)</option>
+              <option value="only_after_shutdown">
+                Only restart after Low Battery / shutdown
+              </option>
+            </select>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {policy.recovery_trigger_mode === "only_after_shutdown"
+                ? "Skips WoL if power returned before Low Battery or a host shutdown rule triggered."
+                : "Runs WoL recovery whenever the UPS returns from On Battery to Online."}
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              UPS Disconnect Policy
+            </label>
+            <select
+              value={policy.disconnect_policy}
+              onChange={(e) =>
+                setPolicy({
+                  ...policy,
+                  disconnect_policy: e.target.value as OrchestratorConfig["disconnect_policy"],
+                })
+              }
+              className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+            >
+              <option value="keep_running">Keep Hosts Running &amp; Alert</option>
+              <option value="shutdown_after_grace">Hold OL &amp; Shutdown After Grace</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Disconnect Grace Window (sec)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={86400}
+              disabled={policy.disconnect_policy === "keep_running"}
+              value={policy.disconnect_grace_sec}
+              onChange={(e) =>
+                setPolicy({
+                  ...policy,
+                  disconnect_grace_sec: Math.max(0, Number(e.target.value)),
+                })
+              }
+              className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white disabled:opacity-50"
+            />
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-800/70">
           <div className="flex flex-wrap items-center gap-5">
             <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
@@ -543,14 +609,6 @@ export function HostsPage({
                 className="w-20 rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-1 text-xs text-white"
               />
             </label>
-            <span className="text-xs text-slate-400">
-              Disconnect Policy:{" "}
-              <strong className="text-slate-200">
-                {policy.disconnect_policy === "keep_running"
-                  ? "Keep Running & Alert"
-                  : `Grace ${Math.round(policy.disconnect_grace_sec / 60)} min then Shutdown`}
-              </strong>
-            </span>
           </div>
         </div>
       </div>

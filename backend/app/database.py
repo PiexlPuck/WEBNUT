@@ -696,6 +696,22 @@ class Database:
             )
             await self.conn.commit()
 
+        if 15 not in applied:
+            now = utc_now_iso()
+            await self.conn.executescript(
+                """
+                ALTER TABLE orchestrator_config
+                    ADD COLUMN recovery_trigger_mode TEXT NOT NULL DEFAULT 'always_on_ob';
+                ALTER TABLE orchestrator_state
+                    ADD COLUMN shutdown_triggered_during_outage INTEGER NOT NULL DEFAULT 0;
+                """
+            )
+            await self.conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?)",
+                (now,),
+            )
+            await self.conn.commit()
+
     async def fetch_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         async with self.lock:
             cur = await self.conn.execute(sql, params)

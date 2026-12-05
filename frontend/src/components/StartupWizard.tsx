@@ -6,6 +6,8 @@ import {
   ArrowRight,
   Bell,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Compass,
   ExternalLink,
   FlaskConical,
@@ -22,7 +24,7 @@ import {
 import { api, ApiError } from "../api/client";
 import { Modal } from "./Modal";
 import type { NavTab } from "./Layout";
-import type { OnboardingState, TelemetrySnapshot } from "../types";
+import type { OnboardingState, OrchestratorConfig, TelemetrySnapshot } from "../types";
 
 interface StartupWizardProps {
   open: boolean;
@@ -64,6 +66,13 @@ const MAIN_STEPS: WizardStepDef[] = [
     subtitle: "Detect your USB, Serial, or SNMP UPS or connect an existing NUT server.",
     targetTab: "nut",
     targetLabel: "Open UPS Setup",
+  },
+  {
+    id: "global_settings",
+    title: "Global Power & Recovery Settings",
+    subtitle: "Choose how WebNUT reacts to outages, low-battery shutdowns, disconnects, and reboots.",
+    targetTab: "hosts",
+    targetLabel: "Open Global Defaults",
   },
   {
     id: "repeaters",
@@ -136,7 +145,30 @@ export function StartupWizard({
   const [nameInput, setNameInput] = useState(onboarding?.instance_name || "WebNUT");
   const [savingName, setSavingName] = useState(false);
 
-  // Inline Pushover quick config (Step 5 on Main)
+  // Global orchestrator defaults (Step 3 on Main)
+  const [orchForm, setOrchForm] = useState<OrchestratorConfig>({
+    monitored_ups: "",
+    min_battery_charge: 25,
+    stability_hold_sec: 60,
+    host_poll_interval_sec: 30,
+    ups_poll_interval_sec: 5,
+    auto_recovery_enabled: true,
+    recovery_trigger_mode: "always_on_ob",
+    disconnect_policy: "keep_running",
+    disconnect_grace_sec: 600,
+    repeater_enabled: true,
+    repeater_port: 3493,
+    cold_start_boot_grace_sec: 30,
+    cold_start_resume_recovery: true,
+    cold_start_wake_always_wake: true,
+  });
+  const [orchLoaded, setOrchLoaded] = useState(false);
+  const [orchDirty, setOrchDirty] = useState(false);
+  const [orchSaving, setOrchSaving] = useState(false);
+  const [orchFeedback, setOrchFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showAdvancedOrch, setShowAdvancedOrch] = useState(false);
+
+  // Inline Pushover quick config (Step 6 on Main)
   const [poForm, setPoForm] = useState({
     enabled: false,
     user_key: "",
@@ -158,20 +190,31 @@ export function StartupWizard({
   }, [open, onboarding?.instance_name, onboarding?.last_step, steps.length]);
 
   useEffect(() => {
-    if (!open || role !== "main") return;
+    if (!open) {
+      setOrchLoaded(false);
+      setOrchDirty(false);
+      setOrchFeedback(null);
+      return;
+    }
+    if (role !== "main" || orchLoaded) return;
     void (async () => {
       try {
-        const res = await api.getNotificationSettings();
+        const [poRes, orchRes] = await Promise.all([
+          api.getNotificationSettings(),
+          api.getOrchestratorConfig(),
+        ]);
         setPoForm({
-          enabled: res.pushover.enabled,
-          user_key: res.pushover.user_key,
-          api_token: res.pushover.api_token,
+          enabled: poRes.pushover.enabled,
+          user_key: poRes.pushover.user_key,
+          api_token: poRes.pushover.api_token,
         });
+        setOrchForm(orchRes);
+        setOrchLoaded(true);
       } catch {
         // ignore if unreachable
       }
     })();
-  }, [open, role]);
+  }, [open, role, orchLoaded]);
 
   if (!open) {
     return null;
@@ -193,10 +236,41 @@ export function StartupWizard({
     }
   };
 
+  const updateOrch = <K extends keyof OrchestratorConfig>(
+    key: K,
+    val: OrchestratorConfig[K]
+  ) => {
+    setOrchDirty(true);
+    setOrchForm((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const saveGlobalSettings = async (silentIfClean = false) => {
+    if (silentIfClean && !orchDirty) return;
+    setOrchSaving(true);
+    setOrchFeedback(null);
+    try {
+      const updated = await api.updateOrchestratorConfig(orchForm);
+      setOrchForm(updated);
+      setOrchDirty(false);
+      setOrchFeedback({ ok: true, msg: "Global power & recovery defaults saved." });
+      await onRefresh();
+    } catch (err) {
+      setOrchFeedback({
+        ok: false,
+        msg: err instanceof ApiError ? err.message : "Failed to save global settings",
+      });
+    } finally {
+      setOrchSaving(false);
+    }
+  };
+
   const goToStep = async (nextIdx: number) => {
     const clamped = Math.max(0, Math.min(steps.length - 1, nextIdx));
     if (stepIdx === 0) {
       await persistNameIfChanged();
+    }
+    if (currentStep.id === "global_settings") {
+      await saveGlobalSettings(true);
     }
     setStepIdx(clamped);
     void onUpdateOnboarding({ last_step: clamped });
@@ -205,6 +279,9 @@ export function StartupWizard({
   const handleOpenTargetPage = async (tab: NavTab) => {
     if (stepIdx === 0) {
       await persistNameIfChanged();
+    }
+    if (currentStep.id === "global_settings") {
+      await saveGlobalSettings(true);
     }
     onNavigateTab(tab);
     onMinimize(true);
@@ -223,6 +300,9 @@ export function StartupWizard({
     setBusyAction(true);
     try {
       await persistNameIfChanged();
+      if (currentStep.id === "global_settings") {
+        await saveGlobalSettings(true);
+      }
       await onUpdateOnboarding({
         completed: true,
         skipped: false,
@@ -485,6 +565,269 @@ export function StartupWizard({
               <ExternalLink className="h-3.5 w-3.5" />
               Open UPS Setup &amp; Configure
             </button>
+          </div>
+        )}
+
+        {currentStep.id === "global_settings" && (
+          <div className="rounded-xl border border-slate-800 bg-surface-950/70 p-4 space-y-4 text-xs max-h-[60vh] overflow-y-auto">
+            {orchFeedback && (
+              <div
+                className={`rounded-lg border px-3 py-2 flex items-center gap-2 ${
+                  orchFeedback.ok
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                    : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                }`}
+              >
+                {orchFeedback.ok ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{orchFeedback.msg}</span>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="font-medium text-slate-200">
+                When UPS goes On Battery (OB) and utility power returns before low battery:
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => updateOrch("recovery_trigger_mode", "always_on_ob")}
+                  className={`text-left rounded-lg border p-3 transition-colors ${
+                    orchForm.recovery_trigger_mode === "always_on_ob"
+                      ? "border-indigo-500 bg-indigo-500/15 text-white"
+                      : "border-slate-800 bg-surface-900 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="font-semibold text-xs">Try starting hosts anyway</div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Send Wake-on-LAN to offline hosts on any OB &rarr; OL power return.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateOrch("recovery_trigger_mode", "only_after_shutdown")}
+                  className={`text-left rounded-lg border p-3 transition-colors ${
+                    orchForm.recovery_trigger_mode === "only_after_shutdown"
+                      ? "border-indigo-500 bg-indigo-500/15 text-white"
+                      : "border-slate-800 bg-surface-900 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="font-semibold text-xs">
+                    Only restart after Low Battery / shutdown
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Skip WoL on brief brownouts unless LB/FSD or a host shutdown fired.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Monitored UPS</label>
+                <input
+                  type="text"
+                  value={orchForm.monitored_ups}
+                  onChange={(e) => updateOrch("monitored_ups", e.target.value)}
+                  placeholder={telemetry.ups_list[0]?.name || "Auto (first UPS)"}
+                  className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Default Wake Battery (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={orchForm.min_battery_charge}
+                  onChange={(e) => updateOrch("min_battery_charge", Number(e.target.value))}
+                  className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Stability Hold (sec)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={3600}
+                  value={orchForm.stability_hold_sec}
+                  onChange={(e) => updateOrch("stability_hold_sec", Number(e.target.value))}
+                  className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  UPS Disconnect Policy
+                </label>
+                <select
+                  value={orchForm.disconnect_policy}
+                  onChange={(e) =>
+                    updateOrch(
+                      "disconnect_policy",
+                      e.target.value as OrchestratorConfig["disconnect_policy"]
+                    )
+                  }
+                  className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="keep_running">Keep Hosts Running &amp; Alert</option>
+                  <option value="shutdown_after_grace">Hold OL &amp; Shutdown After Grace</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Grace Window (sec)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={86400}
+                  disabled={orchForm.disconnect_policy === "keep_running"}
+                  value={orchForm.disconnect_grace_sec}
+                  onChange={(e) =>
+                    updateOrch("disconnect_grace_sec", Math.max(0, Number(e.target.value)))
+                  }
+                  className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white disabled:opacity-50"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={orchForm.auto_recovery_enabled}
+                  onChange={(e) => updateOrch("auto_recovery_enabled", e.target.checked)}
+                  className="rounded border-slate-600 bg-surface-900 text-indigo-500"
+                />
+                Auto-Wake on Recovery
+              </label>
+              <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={orchForm.cold_start_resume_recovery}
+                  onChange={(e) => updateOrch("cold_start_resume_recovery", e.target.checked)}
+                  className="rounded border-slate-600 bg-surface-900 text-indigo-500"
+                />
+                Resume Interrupted Recovery on Boot
+              </label>
+              <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={orchForm.cold_start_wake_always_wake}
+                  onChange={(e) => updateOrch("cold_start_wake_always_wake", e.target.checked)}
+                  className="rounded border-slate-600 bg-surface-900 text-indigo-500"
+                />
+                Wake Offline &ldquo;Always Wake&rdquo; Hosts on Boot
+              </label>
+              <label className="flex items-center justify-between gap-2 text-slate-300">
+                <span>Cold-Start Boot Grace (sec)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={600}
+                  value={orchForm.cold_start_boot_grace_sec}
+                  onChange={(e) =>
+                    updateOrch("cold_start_boot_grace_sec", Math.max(0, Number(e.target.value)))
+                  }
+                  className="w-20 rounded-lg bg-surface-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                />
+              </label>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedOrch((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-indigo-300 hover:text-indigo-200"
+              >
+                {showAdvancedOrch ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+                Advanced Polling &amp; Built-in Repeater
+              </button>
+              {showAdvancedOrch && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      UPS Poll (sec)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      value={orchForm.ups_poll_interval_sec}
+                      onChange={(e) =>
+                        updateOrch("ups_poll_interval_sec", Math.max(1, Number(e.target.value)))
+                      }
+                      className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Host Poll (sec)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={3600}
+                      value={orchForm.host_poll_interval_sec}
+                      onChange={(e) =>
+                        updateOrch("host_poll_interval_sec", Math.max(5, Number(e.target.value)))
+                      }
+                      className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Repeater Port
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={orchForm.repeater_port}
+                      onChange={(e) =>
+                        updateOrch("repeater_port", Math.max(1, Number(e.target.value)))
+                      }
+                      className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-slate-200 cursor-pointer pt-4">
+                    <input
+                      type="checkbox"
+                      checked={orchForm.repeater_enabled}
+                      onChange={(e) => updateOrch("repeater_enabled", e.target.checked)}
+                      className="rounded border-slate-600 bg-surface-900 text-indigo-500"
+                    />
+                    Repeater Enabled
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => void saveGlobalSettings(false)}
+                disabled={orchSaving}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {orchSaving ? "Saving..." : "Save Global Settings"}
+              </button>
+            </div>
           </div>
         )}
 

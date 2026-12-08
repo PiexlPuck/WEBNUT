@@ -81,11 +81,17 @@ async def lifespan(app: FastAPI):
     await db.connect()
 
     role = settings.webnut_role
+    nut_active = bool(settings.webnut_nut_active)
     ws_hub = WebSocketHub()
     event_log = EventLogService(db, ws_hub=ws_hub)
     secret_box = SecretBox(settings.webnut_data_dir)
     supervisor = NutSupervisor(settings.webnut_supervisor_conf, nut_dir=settings.webnut_nut_dir)
-    nut_manager = NutConfigManager(settings.webnut_nut_dir, supervisor, event_log)
+    nut_manager = NutConfigManager(
+        settings.webnut_nut_dir,
+        supervisor,
+        event_log,
+        nut_active=nut_active,
+    )
 
     conn_row = await db.fetch_one("SELECT * FROM nut_connection_config WHERE id = 1")
     is_external = (role == "main") and bool(conn_row and conn_row["mode"] == "external")
@@ -114,6 +120,7 @@ async def lifespan(app: FastAPI):
     )
 
     app.state.role = role
+    app.state.nut_active = nut_active
     app.state.db = db
     app.state.ws_hub = ws_hub
     app.state.event_log = event_log
@@ -131,11 +138,17 @@ async def lifespan(app: FastAPI):
     app.state.selftest_scheduler = None
     app.state.drill_scheduler = None
 
-    if not is_external:
+    if not is_external and nut_active:
         try:
             await _bootstrap_nut_daemons(settings.webnut_nut_dir, supervisor)
         except Exception as exc:
             logger.exception("Initial NUT daemon bootstrap failed (continuing UI startup): %s", exc)
+    elif not nut_active:
+        logger.warning(
+            "WEBNUT_NUT_ACTIVE=false: starting in NUT inactive (migration) mode; "
+            "skipping local NUT daemons and repeater port %s",
+            settings.nut_port,
+        )
 
     if role == "repeater":
         repeater_agent = RepeaterAgent(
@@ -185,6 +198,7 @@ async def lifespan(app: FastAPI):
         repeater=repeater,
         secret_box=secret_box,
         repeater_hub=repeater_hub,
+        nut_active=nut_active,
     )
     host_monitor = HostMonitor(
         db,
@@ -218,9 +232,10 @@ async def lifespan(app: FastAPI):
     app.state.drill_scheduler = drill_scheduler
 
     await repeater_hub.start()
-    await orchestrator.reconcile_on_startup()
+    if nut_active:
+        await orchestrator.reconcile_on_startup()
     orch_cfg = await orchestrator.get_config()
-    if orch_cfg.repeater_enabled:
+    if nut_active and orch_cfg.repeater_enabled:
         await repeater.start(orch_cfg.repeater_port)
     host_monitor.start()
     orchestrator.start()
@@ -230,10 +245,16 @@ async def lifespan(app: FastAPI):
 
     await event_log.record(
         "system",
-        "info",
+        "warning" if not nut_active else "info",
         "app_started",
-        "WebNUT server started",
-        {"role": "main", "web_port": settings.web_port, "nut_port": settings.nut_port, "repeater_port": repeater.port},
+        "WebNUT server started (NUT inactive — migration mode)" if not nut_active else "WebNUT server started",
+        {
+            "role": "main",
+            "web_port": settings.web_port,
+            "nut_port": settings.nut_port,
+            "repeater_port": repeater.port,
+            "nut_active": nut_active,
+        },
     )
 
     try:
@@ -274,6 +295,7 @@ async def health_check(request: Request) -> dict:
     return {
         "status": "ok",
         "role": getattr(request.app.state, "role", settings.webnut_role),
+        "nut_active": bool(getattr(request.app.state, "nut_active", settings.webnut_nut_active)),
         "orchestrator_running": bool(orch and orch._poll_task and not orch._poll_task.done()),
         "orchestrator_last_poll_at": getattr(orch, "last_poll_at", None) if orch else None,
         "orchestrator_poll_count": getattr(orch, "poll_count", 0) if orch else 0,
@@ -307,6 +329,7 @@ async def websocket_live(websocket: WebSocket) -> None:
     try:
         # Send initial full snapshot on connect
         role = getattr(websocket.app.state, "role", settings.webnut_role)
+        nut_active = bool(getattr(websocket.app.state, "nut_active", settings.webnut_nut_active))
         db = websocket.app.state.db
         supervisor = websocket.app.state.supervisor
         version_checker = websocket.app.state.version_checker
@@ -316,7 +339,7 @@ async def websocket_live(websocket: WebSocket) -> None:
             await websocket.send_json({"type": "telemetry", "data": agent.latest_telemetry})
             link_status = await agent.get_link_status()
             await websocket.send_json({"type": "repeater_link", "data": link_status.model_dump()})
-            services = await supervisor.get_services_status(external_mode=False)
+            services = await supervisor.get_services_status(external_mode=False, nut_active=nut_active)
             await websocket.send_json({"type": "services", "data": [s.model_dump() for s in services]})
             ver_status = await version_checker.get_status()
             await websocket.send_json({"type": "update_status", "data": ver_status.model_dump()})
@@ -331,7 +354,8 @@ async def websocket_live(websocket: WebSocket) -> None:
             await websocket.send_json({"type": "hosts", "data": hosts})
             conn_row = await db.fetch_one("SELECT mode FROM nut_connection_config WHERE id = 1")
             services = await supervisor.get_services_status(
-                external_mode=bool(conn_row and conn_row["mode"] == "external")
+                external_mode=bool(conn_row and conn_row["mode"] == "external"),
+                nut_active=nut_active,
             )
             await websocket.send_json({"type": "services", "data": [s.model_dump() for s in services]})
             if repeater_hub is not None:

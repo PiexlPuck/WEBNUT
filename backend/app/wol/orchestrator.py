@@ -63,6 +63,7 @@ class RecoveryOrchestrator:
         secret_box: SecretBox | None = None,
         ssh_shutdown_fn: SshShutdownFn = execute_ssh_shutdown,
         repeater_hub: Any = None,
+        nut_active: bool = True,
     ) -> None:
         self.db = db
         self.nut_client = nut_client
@@ -76,6 +77,7 @@ class RecoveryOrchestrator:
         self.secret_box = secret_box
         self.ssh_shutdown_fn = ssh_shutdown_fn
         self.repeater_hub = repeater_hub
+        self.nut_active = nut_active
 
         self._poll_task: asyncio.Task[None] | None = None
         self._recovery_task: asyncio.Task[None] | None = None
@@ -1692,13 +1694,28 @@ class RecoveryOrchestrator:
         )
         return await self.get_state()
 
+    async def poll_once(self) -> dict:
+        if not self.nut_active:
+            idle_snapshot = {
+                "connected": False,
+                "error": "NUT is inactive (migration mode)",
+                "ups_list": [],
+                "updated_at": utc_now_iso(),
+            }
+            self._latest_telemetry = idle_snapshot
+            if self.ws_hub is not None:
+                await self.ws_hub.broadcast("telemetry", idle_snapshot)
+            return idle_snapshot
+        snapshot = await asyncio.wait_for(self.nut_client.fetch_telemetry(), timeout=15.0)
+        merged = self._build_merged_snapshot(snapshot.model_dump())
+        await self.evaluate_telemetry(merged)
+        return self._latest_telemetry
+
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             interval = 5
             try:
-                snapshot = await asyncio.wait_for(self.nut_client.fetch_telemetry(), timeout=15.0)
-                merged = self._build_merged_snapshot(snapshot.model_dump())
-                await self.evaluate_telemetry(merged)
+                await self.poll_once()
             except Exception as exc:
                 logger.exception("RecoveryOrchestrator poll failed: %s", exc)
             finally:

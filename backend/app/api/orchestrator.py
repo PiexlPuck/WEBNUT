@@ -31,7 +31,8 @@ async def update_orchestrator_config(
     prev_cfg = await request.app.state.orchestrator.get_config()
     updated = await request.app.state.orchestrator.update_config(payload)
     repeater = getattr(request.app.state, "repeater", None)
-    if repeater is not None and (
+    nut_active = bool(getattr(request.app.state, "nut_active", True))
+    if repeater is not None and nut_active and (
         prev_cfg.repeater_enabled != updated.repeater_enabled
         or prev_cfg.repeater_port != updated.repeater_port
     ):

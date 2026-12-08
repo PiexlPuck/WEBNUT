@@ -976,6 +976,7 @@ class SystemInfoResponse(BaseModel):
     node_name: str = ""
     paired: bool = False
     instance_name: str = "WebNUT"
+    nut_active: bool = True
 
 
 class RepeaterJoinTokenCreateRequest(BaseModel):

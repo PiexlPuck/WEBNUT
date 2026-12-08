@@ -215,11 +215,14 @@ async def setup_snmp_ups(payload: SnmpUpsSetupRequest, request: Request) -> dict
     parsed["ups_list"] = ups_list
 
     try:
+        nut_active = bool(getattr(request.app.state, "nut_active", True))
         raw, applied, message = await manager.save_config("ups.conf", parsed, apply_reload=True)
-        await _refresh_live_telemetry(request)
+        if nut_active:
+            await _refresh_live_telemetry(request)
         conn_row = await _get_connection_row(request.app.state.db)
         services = await request.app.state.supervisor.get_services_status(
-            external_mode=(conn_row["mode"] == "external")
+            external_mode=(conn_row["mode"] == "external"),
+            nut_active=nut_active,
         )
         await request.app.state.ws_hub.broadcast("services", [s.model_dump() for s in services])
         return {"ok": True, "applied": applied, "message": message, "raw": raw}
@@ -271,19 +274,21 @@ async def save_nut_config(
 ) -> NutConfigSaveResponse:
     manager = request.app.state.nut_manager
     try:
-        if filename == "ups.conf" and payload.apply_reload:
+        nut_active = bool(getattr(request.app.state, "nut_active", True))
+        if filename == "ups.conf" and payload.apply_reload and nut_active:
             await _ensure_internal_upsd_port(request)
         raw, applied, message = await manager.save_config(
             filename,
             payload.parsed,
             apply_reload=payload.apply_reload,
         )
-        if filename == "ups.conf" and payload.apply_reload:
+        if filename == "ups.conf" and payload.apply_reload and nut_active:
             await _refresh_live_telemetry(request)
         # Push updated service status after config change
         conn_row = await _get_connection_row(request.app.state.db)
         services = await request.app.state.supervisor.get_services_status(
-            external_mode=(conn_row["mode"] == "external")
+            external_mode=(conn_row["mode"] == "external"),
+            nut_active=nut_active,
         )
         await request.app.state.ws_hub.broadcast(
             "services", [s.model_dump() for s in services]
@@ -310,8 +315,10 @@ async def save_nut_config(
 @router.get("/services", response_model=list[NutServiceStatus])
 async def list_nut_services(request: Request) -> list[NutServiceStatus]:
     conn_row = await _get_connection_row(request.app.state.db)
+    nut_active = bool(getattr(request.app.state, "nut_active", True))
     return await request.app.state.supervisor.get_services_status(
-        external_mode=(conn_row["mode"] == "external")
+        external_mode=(conn_row["mode"] == "external"),
+        nut_active=nut_active,
     )
 
 
@@ -459,6 +466,12 @@ async def restart_nut_service(
     service: Literal["upsd", "upsmon", "drivers"],
     request: Request,
 ) -> dict:
+    nut_active = bool(getattr(request.app.state, "nut_active", True))
+    if not nut_active:
+        raise HTTPException(
+            status_code=409,
+            detail="NUT is inactive (migration mode). Complete migration to start NUT daemons.",
+        )
     supervisor = request.app.state.supervisor
     event_log = request.app.state.event_log
     ok, detail = await supervisor.restart_service(service)

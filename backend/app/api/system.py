@@ -63,6 +63,7 @@ async def _build_system_info(request: Request) -> SystemInfoResponse:
         node_name=node_name,
         paired=paired,
         instance_name=instance_name,
+        nut_active=bool(getattr(request.app.state, "nut_active", settings.webnut_nut_active)),
     )
 
 

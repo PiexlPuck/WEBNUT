@@ -182,7 +182,18 @@ class NutSupervisor:
             detail=f"Missing driver(s): {', '.join(missing_names)}",
         )
 
-    async def get_services_status(self, external_mode: bool = False) -> list[NutServiceStatus]:
+    async def get_services_status(
+        self,
+        external_mode: bool = False,
+        nut_active: bool = True,
+    ) -> list[NutServiceStatus]:
+        if not nut_active:
+            detail = "Inactive (NUT migration mode)"
+            return [
+                NutServiceStatus(name="upsd", status="stopped", detail=detail),
+                NutServiceStatus(name="upsmon", status="stopped", detail=detail),
+                NutServiceStatus(name="drivers", status="stopped", detail=detail),
+            ]
         statuses: list[NutServiceStatus] = []
         if shutil.which("supervisorctl") is None:
             return [

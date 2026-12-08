@@ -15,6 +15,7 @@ services:
       - TZ=${TZ:-UTC}
       - WEB_PORT=${WEB_PORT:-8765}
       - NUT_PORT=${NUT_PORT:-3493}
+      - WEBNUT_NUT_ACTIVE=${WEBNUT_NUT_ACTIVE:-true}
     volumes:
       - ./data/nut:/etc/nut
       - ./data/app:/app/data

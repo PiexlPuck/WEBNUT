@@ -817,6 +817,7 @@ export interface SystemInfo {
   node_name: string;
   paired: boolean;
   instance_name: string;
+  nut_active?: boolean;
 }
 
 export interface OnboardingState {

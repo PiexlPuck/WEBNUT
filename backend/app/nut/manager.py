@@ -72,11 +72,13 @@ class NutConfigManager:
         nut_dir: Path,
         supervisor: NutSupervisor,
         event_log: EventLogService,
+        nut_active: bool = True,
     ) -> None:
         self.nut_dir = nut_dir
         self.backup_dir = nut_dir / ".backups"
         self.supervisor = supervisor
         self.event_log = event_log
+        self.nut_active = nut_active
 
     def _file_path(self, filename: NutConfigFile) -> Path:
         return self.nut_dir / filename
@@ -147,12 +149,26 @@ class NutConfigManager:
 
         backup_path = self._create_backup(filename)
         target_path = self._file_path(filename)
-        if filename == "ups.conf" and apply_reload and existing_raw.strip():
+        if filename == "ups.conf" and apply_reload and self.nut_active and existing_raw.strip():
             prev_ups = parse_ups_conf(existing_raw)
             if prev_ups.ups_list:
                 # Stop active drivers before overwriting ups.conf so removed/renamed UPSes release ports
                 await self.supervisor.stop_service("drivers")
         _atomic_write_text(target_path, serialized)
+
+        if not self.nut_active:
+            await self.event_log.record(
+                "nut_config",
+                "info",
+                "nut_config_saved",
+                f"Saved {filename} (NUT inactive — migration mode)",
+                {"filename": filename, "nut_active": False},
+            )
+            return (
+                serialized,
+                False,
+                f"Saved {filename} (NUT inactive — changes will apply after migration cutover)",
+            )
 
         if not apply_reload:
             await self.event_log.record(

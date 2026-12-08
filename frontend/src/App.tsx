@@ -90,6 +90,7 @@ export function App() {
     <Layout
       role={role}
       instanceName={instanceName}
+      nutActive={live.systemInfo?.nut_active ?? true}
       onRenameInstance={handleRenameInstance}
       onOpenWizard={() => void handleOpenWizard()}
       activeTab={effectiveTab}

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowUpCircle,
   Bell,
   Check,
@@ -50,6 +51,7 @@ export type NavTab =
 interface LayoutProps {
   role?: "main" | "repeater";
   instanceName?: string;
+  nutActive?: boolean;
   onRenameInstance?: (name: string) => Promise<void>;
   onOpenWizard?: () => void;
   activeTab: NavTab;
@@ -154,6 +156,7 @@ const REPEATER_NAV_GROUPS: NavGroup[] = [
 export function Layout({
   role = "main",
   instanceName = "WebNUT",
+  nutActive = true,
   onRenameInstance,
   onOpenWizard,
   activeTab,
@@ -173,6 +176,7 @@ export function Layout({
     navGroups.find((g) => g.tabs.some((t) => t.id === activeTab)) ?? navGroups[0];
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedMigrationCmd, setCopiedMigrationCmd] = useState(false);
   const [renameModalOpen, setRenameModalOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(instanceName);
   const [renaming, setRenaming] = useState(false);
@@ -197,6 +201,7 @@ export function Layout({
 
   const updateCmd =
     "curl -fsSL https://raw.githubusercontent.com/PiexlPuck/WEBNUT/main/scripts/install.sh | bash -s -- --update";
+  const migrationCmd = "./scripts/install.sh --complete-migration";
   const copyUpdateCmd = async () => {
     const ok = await copyToClipboard(updateCmd);
     if (ok) {
@@ -204,12 +209,23 @@ export function Layout({
       window.setTimeout(() => setCopiedCmd(false), 2000);
     }
   };
+  const copyMigrationCmd = async () => {
+    const ok = await copyToClipboard(migrationCmd);
+    if (ok) {
+      setCopiedMigrationCmd(true);
+      window.setTimeout(() => setCopiedMigrationCmd(false), 2000);
+    }
+  };
   const primaryUps = telemetry.ups_list[0];
-  const upsStatus = primaryUps?.status ?? (telemetry.connected ? "NO UPS" : "DISCONNECTED");
-  const isOb = upsStatus.includes("OB");
-  const isOl = upsStatus.includes("OL");
+  const upsStatus = !nutActive
+    ? "NUT INACTIVE"
+    : primaryUps?.status ?? (telemetry.connected ? "NO UPS" : "DISCONNECTED");
+  const isOb = nutActive && upsStatus.includes("OB");
+  const isOl = nutActive && upsStatus.includes("OL");
 
-  const statusClasses = !telemetry.connected
+  const statusClasses = !nutActive
+    ? "bg-rose-500/20 text-rose-200 border-rose-500/60"
+    : !telemetry.connected
     ? "bg-slate-800 text-slate-300 border-slate-700"
     : isOb
     ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
@@ -263,7 +279,7 @@ export function Layout({
               className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-              <span>v{versionStatus?.current_version ?? "2.6.0"}</span>
+              <span>v{versionStatus?.current_version ?? "2.7.0"}</span>
             </button>
             <span
               title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
@@ -374,7 +390,7 @@ export function Layout({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-400 font-mono">
-                  v{versionStatus?.current_version ?? "2.6.0"}
+                  v{versionStatus?.current_version ?? "2.7.0"}
                 </span>
                 {versionStatus?.update_available && (
                   <span
@@ -435,6 +451,44 @@ export function Layout({
 
       {/* Main Content */}
       <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        {!nutActive && (
+          <div
+            role="alert"
+            className="mb-6 rounded-xl border border-rose-500/70 bg-rose-600/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg shadow-rose-950/30"
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
+              <div className="text-xs space-y-1.5">
+                <div className="text-sm font-bold text-rose-100">
+                  NUT Is Currently Inactive (Migration Mode)
+                </div>
+                <p className="text-rose-200/90 leading-relaxed">
+                  WebNUT is running without starting local NUT daemons or binding port 3493 so your
+                  existing host NUT can remain active while you configure everything. Config edits
+                  are saved to disk and will take effect after cutover.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-rose-100 pt-0.5">
+                  <span>When ready to remove host NUT &amp; activate WebNUT, run:</span>
+                  <code className="select-all px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/50 font-mono text-[11px] text-rose-200">
+                    {migrationCmd}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void copyMigrationCmd()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/30 hover:bg-rose-500/45 border border-rose-400/40 text-[11px] font-medium text-white"
+                  >
+                    {copiedMigrationCmd ? (
+                      <Check className="h-3 w-3 text-emerald-300" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedMigrationCmd ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
         {versionStatus?.update_available && !bannerDismissed && (
           <div className="mb-6 rounded-xl border border-indigo-500/40 bg-indigo-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-3">

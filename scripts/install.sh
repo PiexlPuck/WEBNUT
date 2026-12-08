@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# WEBNUT One-Line Interactive Installer & Updater
+# WEBNUT One-Line Interactive Installer, Updater & Native NUT Migration Tool
 # Install or update interactively:
 #   curl -fsSL https://raw.githubusercontent.com/PiexlPuck/WEBNUT/main/scripts/install.sh | bash
 # Non-interactive in-place update:
 #   curl -fsSL https://raw.githubusercontent.com/PiexlPuck/WEBNUT/main/scripts/install.sh | bash -s -- --update
+# Complete Phase 2 of a staged native NUT migration:
+#   ./scripts/install.sh --complete-migration
 
 REPO_URL="${WEBNUT_REPO_URL:-https://github.com/PiexlPuck/WEBNUT.git}"
 DEFAULT_DIR="${WEBNUT_INSTALL_DIR:-$PWD/WEBNUT}"
 
 AUTO_UPDATE=0
 FORCE_RECONFIGURE=0
+COMPLETE_MIGRATION=0
 TARGET_DIR_ARG=""
 
 while [ "$#" -gt 0 ]; do
@@ -24,16 +27,27 @@ while [ "$#" -gt 0 ]; do
       FORCE_RECONFIGURE=1
       shift
       ;;
+    --complete-migration)
+      COMPLETE_MIGRATION=1
+      shift
+      ;;
     --dir)
       TARGET_DIR_ARG="${2:-}"
       shift 2
       ;;
     -h|--help)
       cat << 'EOF'
-Usage: install.sh [--update] [--reconfigure] [--dir <path>]
+Usage: install.sh [--update] [--reconfigure] [--complete-migration] [--dir <path>]
 
-Install WEBNUT cleanly on a fresh host, or update an existing WEBNUT
-installation in-place while preserving .env, data/, and USB passthrough.
+Install WEBNUT cleanly on a fresh host, migrate from an existing native NUT
+installation in two safe phases, or update an existing WEBNUT installation
+in-place while preserving .env, data/, and USB passthrough.
+
+Options:
+  --update               Pull latest code and rebuild/restart in-place
+  --reconfigure          Re-run .env and USB/Serial configuration wizards
+  --complete-migration   Phase 2: stop/remove host NUT and activate WEBNUT NUT
+  --dir <path>           Target WEBNUT installation directory
 EOF
       exit 0
       ;;
@@ -62,6 +76,17 @@ require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
     echo "Error: '$1' is required but not installed." >&2
     exit 1
+  fi
+}
+
+run_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    echo "Error: root privileges (or sudo) are required to run: $*" >&2
+    return 1
   fi
 }
 
@@ -95,7 +120,140 @@ is_port_in_use() {
   return 1
 }
 
+set_env_var() {
+  local key="$1"
+  local val="$2"
+  local env_file="${3:-.env}"
+  if [ ! -f "$env_file" ]; then
+    printf "%s=%s\n" "$key" "$val" > "$env_file"
+    return
+  fi
+  if grep -qE "^[[:space:]]*${key}=" "$env_file"; then
+    sed -i -E "s|^[[:space:]]*${key}=.*$|${key}=${val}|" "$env_file"
+  else
+    printf "%s=%s\n" "$key" "$val" >> "$env_file"
+  fi
+}
+
+is_migration_pending() {
+  if [ -f ".env" ] && grep -qiE "^[[:space:]]*WEBNUT_NUT_ACTIVE[[:space:]]*=[[:space:]]*(false|0|no)[[:space:]]*$" ".env"; then
+    return 0
+  fi
+  return 1
+}
+
+HOST_NUT_DETECTED=0
+HOST_NUT_FILES=()
+HOST_NUT_SERVICES=()
+HOST_NUT_PACKAGES=()
+HOST_NUT_PKG_MGR=""
+
+detect_host_nut() {
+  HOST_NUT_DETECTED=0
+  HOST_NUT_FILES=()
+  HOST_NUT_SERVICES=()
+  HOST_NUT_PACKAGES=()
+  HOST_NUT_PKG_MGR=""
+
+  local f
+  if [ -d /etc/nut ]; then
+    for f in nut.conf ups.conf upsd.conf upsd.users upsmon.conf; do
+      if [ -e "/etc/nut/$f" ]; then
+        HOST_NUT_FILES+=("$f")
+      elif [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n test -e "/etc/nut/$f" 2>/dev/null; then
+        HOST_NUT_FILES+=("$f")
+      fi
+    done
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    local unit state
+    for unit in nut-server.service nut-client.service nut-monitor.service nut-driver.target; do
+      state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+      if [ "$state" = "active" ] || [ "$state" = "activating" ] || systemctl is-enabled "$unit" >/dev/null 2>&1; then
+        HOST_NUT_SERVICES+=("$unit")
+      fi
+    done
+    while IFS= read -r unit; do
+      [ -n "$unit" ] && HOST_NUT_SERVICES+=("$unit")
+    done < <(systemctl list-units --all --no-legend 'nut-driver@*.service' 2>/dev/null | awk '{print $1}' || true)
+  fi
+
+  if command -v dpkg-query >/dev/null 2>&1; then
+    HOST_NUT_PKG_MGR="apt"
+    local pkg status
+    for pkg in nut nut-server nut-client nut-cgi nut-snmp nut-ipmi nut-xml nut-modbus nut-powerman-pdu nut-i2c; do
+      status="$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)"
+      if [ "$status" = "install ok installed" ]; then
+        HOST_NUT_PACKAGES+=("$pkg")
+      fi
+    done
+  elif command -v rpm >/dev/null 2>&1; then
+    if command -v dnf >/dev/null 2>&1; then
+      HOST_NUT_PKG_MGR="dnf"
+    elif command -v yum >/dev/null 2>&1; then
+      HOST_NUT_PKG_MGR="yum"
+    fi
+    local pkg
+    for pkg in nut nut-client nut-cgi nut-xml; do
+      if rpm -q "$pkg" >/dev/null 2>&1; then
+        HOST_NUT_PACKAGES+=("$pkg")
+      fi
+    done
+  fi
+
+  if [ "${#HOST_NUT_FILES[@]}" -gt 0 ] || [ "${#HOST_NUT_SERVICES[@]}" -gt 0 ] || [ "${#HOST_NUT_PACKAGES[@]}" -gt 0 ]; then
+    HOST_NUT_DETECTED=1
+  fi
+}
+
+import_host_nut_configs() {
+  local stamp backup_dir copied_count f src dst
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  backup_dir="./data/nut/.host_nut_backup/${stamp}"
+  mkdir -p "./data/nut" "$backup_dir"
+  copied_count=0
+
+  echo ""
+  echo "--- Importing Host NUT Configs from /etc/nut ---"
+  if [ ! -d /etc/nut ]; then
+    echo "  /etc/nut directory not found; WEBNUT will generate default configs."
+    return 0
+  fi
+
+  local cur_uid cur_gid
+  cur_uid="$(id -u)"
+  cur_gid="$(id -g)"
+
+  for f in nut.conf ups.conf upsd.conf upsd.users upsmon.conf; do
+    src="/etc/nut/$f"
+    dst="./data/nut/$f"
+    if [ -r "$src" ]; then
+      cp -f "$src" "${backup_dir}/${f}"
+      cp -f "$src" "$dst"
+      chmod 640 "$dst" "${backup_dir}/${f}" 2>/dev/null || true
+      echo "  [OK] Imported $f"
+      copied_count=$((copied_count + 1))
+    elif run_root test -f "$src" 2>/dev/null; then
+      run_root cp -f "$src" "${backup_dir}/${f}"
+      run_root cp -f "$src" "$dst"
+      run_root chown "${cur_uid}:${cur_gid}" "$dst" "${backup_dir}/${f}" 2>/dev/null || true
+      chmod 640 "$dst" "${backup_dir}/${f}" 2>/dev/null || true
+      echo "  [OK] Imported $f (via sudo)"
+      copied_count=$((copied_count + 1))
+    fi
+  done
+
+  if [ "$copied_count" -gt 0 ]; then
+    echo "  Imported ${copied_count} file(s) into $INSTALL_DIR/data/nut/"
+    echo "  Untouched backup saved to: $INSTALL_DIR/${backup_dir#./}"
+  else
+    echo "  No readable NUT config files found in /etc/nut."
+  fi
+}
+
 run_env_wizard() {
+  local staged_migration="${1:-0}"
   local default_tz in_tz in_web in_nut use_anyway
   default_tz="$(detect_timezone)"
   read_tty "Timezone (TZ) [${default_tz}]: " in_tz
@@ -124,19 +282,27 @@ run_env_wizard() {
       continue
     fi
     if is_port_in_use "$NUT_PORT_VAL"; then
-      echo "  Warning: Port $NUT_PORT_VAL is already in use (if host nut-server is running, stop it or choose another port)."
-      read_tty "  Use $NUT_PORT_VAL anyway? [y/N]: " use_anyway
-      [ "${use_anyway:-N}" = "y" ] || [ "${use_anyway:-N}" = "Y" ] || continue
+      if [ "$staged_migration" -eq 1 ]; then
+        echo "  Note: Port $NUT_PORT_VAL is currently used by host NUT — WEBNUT will not bind it until Phase 2 cutover."
+      else
+        echo "  Warning: Port $NUT_PORT_VAL is already in use (if host nut-server is running, stop it or choose another port)."
+        read_tty "  Use $NUT_PORT_VAL anyway? [y/N]: " use_anyway
+        [ "${use_anyway:-N}" = "y" ] || [ "${use_anyway:-N}" = "Y" ] || continue
+      fi
     fi
     break
   done
+
+  local nut_active_val="true"
+  [ "$staged_migration" -eq 1 ] && nut_active_val="false"
 
   cat > .env << EOF
 TZ=${TZ_VAL}
 WEB_PORT=${WEB_PORT_VAL}
 NUT_PORT=${NUT_PORT_VAL}
+WEBNUT_NUT_ACTIVE=${nut_active_val}
 EOF
-  echo "Created $INSTALL_DIR/.env"
+  echo "Created $INSTALL_DIR/.env (WEBNUT_NUT_ACTIVE=${nut_active_val})"
 }
 
 pull_repo_updates() {
@@ -162,6 +328,125 @@ pull_repo_updates() {
   fi
 }
 
+complete_nut_migration() {
+  echo ""
+  echo "=========================================================="
+  echo "  WEBNUT Phase 2: Complete Native NUT Migration"
+  echo "=========================================================="
+
+  detect_host_nut
+
+  if [ "${#HOST_NUT_SERVICES[@]}" -gt 0 ]; then
+    echo "  Host NUT services to stop & disable: ${HOST_NUT_SERVICES[*]}"
+  else
+    echo "  Host NUT services: none currently active/enabled"
+  fi
+
+  if [ "${#HOST_NUT_PACKAGES[@]}" -gt 0 ]; then
+    echo "  Host NUT packages to remove (${HOST_NUT_PKG_MGR}): ${HOST_NUT_PACKAGES[*]}"
+  else
+    echo "  Host NUT packages: none installed"
+  fi
+
+  if [ -d "./data/nut/.host_nut_backup" ]; then
+    echo "  Host NUT config backup: $INSTALL_DIR/data/nut/.host_nut_backup/"
+  fi
+  echo ""
+
+  local confirm_cutover=""
+  read_tty "Stop/remove host NUT and activate WEBNUT NUT now? [y/N]: " confirm_cutover
+  if [ "${confirm_cutover:-N}" != "y" ] && [ "${confirm_cutover:-N}" != "Y" ]; then
+    echo "Migration cutover cancelled. WEBNUT remains in NUT inactive mode."
+    exit 0
+  fi
+
+  # 1. Stop and disable host NUT systemd services
+  if command -v systemctl >/dev/null 2>&1; then
+    echo ""
+    echo "--- Step 1: Stopping & disabling host NUT services ---"
+    local unit
+    for unit in nut-monitor.service nut-client.service nut-server.service nut-driver.target "${HOST_NUT_SERVICES[@]}"; do
+      [ -n "$unit" ] || continue
+      run_root systemctl stop "$unit" 2>/dev/null || true
+      run_root systemctl disable "$unit" 2>/dev/null || true
+    done
+  fi
+
+  # 2. Remove host NUT packages
+  if [ "${#HOST_NUT_PACKAGES[@]}" -gt 0 ]; then
+    echo ""
+    echo "--- Step 2: Removing native host NUT packages ---"
+    if [ "$HOST_NUT_PKG_MGR" = "apt" ]; then
+      run_root apt-get remove -y "${HOST_NUT_PACKAGES[@]}"
+      local purge_choice=""
+      read_tty "Also purge host /etc/nut config files? (Backup is kept in ./data/nut/.host_nut_backup/) [y/N]: " purge_choice
+      if [ "${purge_choice:-N}" = "y" ] || [ "${purge_choice:-N}" = "Y" ]; then
+        run_root apt-get purge -y "${HOST_NUT_PACKAGES[@]}"
+      fi
+      run_root apt-get autoremove -y 2>/dev/null || true
+    elif [ "$HOST_NUT_PKG_MGR" = "dnf" ]; then
+      run_root dnf remove -y "${HOST_NUT_PACKAGES[@]}"
+    elif [ "$HOST_NUT_PKG_MGR" = "yum" ]; then
+      run_root yum remove -y "${HOST_NUT_PACKAGES[@]}"
+    fi
+  fi
+
+  # 3. Verify NUT_PORT is free
+  local nut_port_val="3493"
+  local web_port_val="8765"
+  if [ -f ".env" ]; then
+    # shellcheck disable=SC1091
+    set -a && source .env && set +a
+    nut_port_val="${NUT_PORT:-3493}"
+    web_port_val="${WEB_PORT:-8765}"
+  fi
+
+  sleep 1
+  if is_port_in_use "$nut_port_val"; then
+    echo ""
+    echo "Warning: Port ${nut_port_val} still appears to be in use on this host."
+    echo "Check with 'sudo ss -ltnp | grep :${nut_port_val}' if WEBNUT fails to bind it."
+  fi
+
+  # 4. Flip WEBNUT_NUT_ACTIVE=true and restart container
+  echo ""
+  echo "--- Step 3: Activating NUT inside WEBNUT ---"
+  set_env_var "WEBNUT_NUT_ACTIVE" "true" ".env"
+  docker compose up -d
+
+  echo "Waiting for WEBNUT API on port ${web_port_val}..."
+  local health_ok=0
+  local nut_active_ok=0
+  local health_body=""
+  for _ in $(seq 1 45); do
+    health_body="$(curl -fsS "http://127.0.0.1:${web_port_val}/api/health" 2>/dev/null || true)"
+    if [ -n "$health_body" ]; then
+      health_ok=1
+      if echo "$health_body" | grep -q '"nut_active"[[:space:]]*:[[:space:]]*true'; then
+        nut_active_ok=1
+      fi
+      break
+    fi
+    sleep 1
+  done
+
+  local host_ip
+  host_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || echo "localhost")"
+  echo ""
+  echo "=========================================================="
+  if [ "$health_ok" -eq 1 ] && [ "$nut_active_ok" -eq 1 ]; then
+    echo "  Migration Complete! WEBNUT NUT is now ACTIVE."
+  elif [ "$health_ok" -eq 1 ]; then
+    echo "  WEBNUT is UP (check UI/logs to verify NUT activation)."
+  else
+    echo "  WEBNUT restarted (still initializing)."
+  fi
+  echo "  Web UI: http://${host_ip}:${web_port_val}"
+  echo "  The red inactive-NUT banner is now cleared."
+  echo "=========================================================="
+  exit 0
+}
+
 echo "=========================================================="
 echo "  WEBNUT — Unified NUT & WOLNUT Web Manager Installer"
 echo "=========================================================="
@@ -182,7 +467,7 @@ if [ -n "$TARGET_DIR_ARG" ]; then
   INSTALL_DIR="$TARGET_DIR_ARG"
 elif [ -f "$PWD/docker-compose.yml" ] && [ -f "$PWD/backend/app/main.py" ]; then
   INSTALL_DIR="$PWD"
-elif [ "$AUTO_UPDATE" -eq 1 ] && [ -d "$DEFAULT_DIR/.git" ]; then
+elif { [ "$AUTO_UPDATE" -eq 1 ] || [ "$COMPLETE_MIGRATION" -eq 1 ]; } && [ -d "$DEFAULT_DIR/.git" ]; then
   INSTALL_DIR="$DEFAULT_DIR"
 else
   local_dir=""
@@ -197,8 +482,15 @@ elif [ -e "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null || true)"
   exit 1
 fi
 
+STAGED_MIGRATION=0
+
 if [ "$IS_EXISTING" -eq 1 ]; then
   cd "$INSTALL_DIR"
+
+  if [ "$COMPLETE_MIGRATION" -eq 1 ]; then
+    complete_nut_migration
+  fi
+
   LOCAL_VER="unknown"
   [ -f VERSION ] && LOCAL_VER="$(tr -d ' \t\r\n' < VERSION)"
   git fetch origin main --quiet 2>/dev/null || true
@@ -207,6 +499,9 @@ if [ "$IS_EXISTING" -eq 1 ]; then
   echo "Found existing WEBNUT installation at: $INSTALL_DIR"
   echo "  Installed version: v${LOCAL_VER}"
   echo "  Latest on GitHub:  v${REMOTE_VER}"
+  if is_migration_pending; then
+    echo "  Status:            NUT INACTIVE (Staged Migration Mode — Phase 2 pending)"
+  fi
   echo ""
 
   ACTION="U"
@@ -214,6 +509,14 @@ if [ "$IS_EXISTING" -eq 1 ]; then
     ACTION="U"
   elif [ "$FORCE_RECONFIGURE" -eq 1 ]; then
     ACTION="R"
+  elif is_migration_pending; then
+    echo "Choose an action:"
+    echo "  [C] Complete NUT Migration (stop/remove host NUT & activate WEBNUT) [Recommended]"
+    echo "  [U] Update WEBNUT in-place (keeps current migration mode & .env)"
+    echo "  [R] Update & Reconfigure (.env + USB/Serial wizard)"
+    echo "  [A] Add/Configure USB or USB-Serial adapter only"
+    read_tty "Select [C/u/r/a]: " ACTION
+    ACTION="${ACTION:-C}"
   else
     echo "Choose an action:"
     echo "  [U] Update WEBNUT in-place (preserves .env, data/, and USB passthrough)"
@@ -224,6 +527,9 @@ if [ "$IS_EXISTING" -eq 1 ]; then
   fi
 
   case "$ACTION" in
+    c|C)
+      complete_nut_migration
+      ;;
     a|A)
       chmod +x scripts/add-usb-serial.sh 2>/dev/null || true
       bash "$INSTALL_DIR/scripts/add-usb-serial.sh" --compose-dir "$INSTALL_DIR"
@@ -232,9 +538,24 @@ if [ "$IS_EXISTING" -eq 1 ]; then
     r|R)
       pull_repo_updates
       chmod +x scripts/install.sh scripts/add-usb-serial.sh docker/entrypoint.sh 2>/dev/null || true
+      detect_host_nut
+      if [ "$HOST_NUT_DETECTED" -eq 1 ]; then
+        echo ""
+        echo "Existing native NUT installation detected on this host:"
+        [ "${#HOST_NUT_FILES[@]}" -gt 0 ] && echo "  Config files (/etc/nut): ${HOST_NUT_FILES[*]}"
+        [ "${#HOST_NUT_SERVICES[@]}" -gt 0 ] && echo "  Active/enabled services: ${HOST_NUT_SERVICES[*]}"
+        [ "${#HOST_NUT_PACKAGES[@]}" -gt 0 ] && echo "  Installed packages:      ${HOST_NUT_PACKAGES[*]}"
+        echo ""
+        mig_choice=""
+        read_tty "Import /etc/nut configs and run in Staged Migration Mode (NUT inactive)? [Y/n]: " mig_choice
+        if [ "${mig_choice:-Y}" != "n" ] && [ "${mig_choice:-Y}" != "N" ]; then
+          STAGED_MIGRATION=1
+          import_host_nut_configs
+        fi
+      fi
       echo ""
       echo "--- Step 1: Environment Configuration (.env) ---"
-      run_env_wizard
+      run_env_wizard "$STAGED_MIGRATION"
       echo ""
       echo "--- Step 2: USB / USB-Serial UPS Hardware Setup ---"
       read_tty "Configure a USB / USB-Serial UPS adapter now? [Y/n]: " setup_usb
@@ -251,17 +572,50 @@ if [ "$IS_EXISTING" -eq 1 ]; then
       ;;
   esac
 else
+  if [ "$COMPLETE_MIGRATION" -eq 1 ]; then
+    echo "Error: --complete-migration requires an existing WEBNUT installation in '$INSTALL_DIR'." >&2
+    exit 1
+  fi
+
   echo "Cloning WEBNUT into $INSTALL_DIR..."
   git clone "$REPO_URL" "$INSTALL_DIR"
   cd "$INSTALL_DIR"
   chmod +x scripts/install.sh scripts/add-usb-serial.sh docker/entrypoint.sh 2>/dev/null || true
 
+  detect_host_nut
+  if [ "$HOST_NUT_DETECTED" -eq 1 ]; then
+    echo ""
+    echo "=========================================================="
+    echo "  Existing Native NUT Installation Detected!"
+    echo "=========================================================="
+    [ "${#HOST_NUT_FILES[@]}" -gt 0 ] && echo "  Config files (/etc/nut): ${HOST_NUT_FILES[*]}"
+    [ "${#HOST_NUT_SERVICES[@]}" -gt 0 ] && echo "  Active/enabled services: ${HOST_NUT_SERVICES[*]}"
+    [ "${#HOST_NUT_PACKAGES[@]}" -gt 0 ] && echo "  Installed packages:      ${HOST_NUT_PACKAGES[*]}"
+    echo ""
+    echo "How would you like to install WEBNUT?"
+    echo "  [M] Staged Migration Mode (Recommended)"
+    echo "      - Copies /etc/nut/* into WEBNUT (with a full backup)"
+    echo "      - Boots WEBNUT with NUT INACTIVE (no USB/port 3493 conflict)"
+    echo "      - Keeps your existing host NUT running while you configure WEBNUT"
+    echo "      - Re-run this script later to remove host NUT & activate WEBNUT"
+    echo "  [N] Normal Install (skip migration; stop host NUT yourself if on port 3493)"
+    mig_mode=""
+    read_tty "Select [M/n]: " mig_mode
+    if [ "${mig_mode:-M}" != "n" ] && [ "${mig_mode:-M}" != "N" ]; then
+      STAGED_MIGRATION=1
+      import_host_nut_configs
+    fi
+  fi
+
   echo ""
   echo "--- Step 1: Environment Configuration (.env) ---"
-  run_env_wizard
+  run_env_wizard "$STAGED_MIGRATION"
 
   echo ""
   echo "--- Step 2: USB / USB-Serial UPS Hardware Setup ---"
+  if [ "$STAGED_MIGRATION" -eq 1 ]; then
+    echo "Note: Your host NUT currently holds any connected USB UPS; you can still set up udev rules now or later."
+  fi
   setup_usb=""
   read_tty "Would you like to plug in and configure a USB / USB-Serial UPS now? [Y/n]: " setup_usb
   if [ "${setup_usb:-Y}" != "n" ] && [ "${setup_usb:-Y}" != "N" ]; then
@@ -272,12 +626,14 @@ else
   fi
 fi
 
-# Read WEB_PORT for health check
+# Read WEB_PORT and WEBNUT_NUT_ACTIVE for health check & summary
 WEB_PORT_VAL="8765"
+NUT_ACTIVE_VAL="true"
 if [ -f ".env" ]; then
   # shellcheck disable=SC1091
   set -a && source .env && set +a
   WEB_PORT_VAL="${WEB_PORT:-8765}"
+  NUT_ACTIVE_VAL="${WEBNUT_NUT_ACTIVE:-true}"
 fi
 
 echo ""
@@ -306,6 +662,16 @@ else
   echo "  WEBNUT v${NEW_VER} container started (still initializing)."
 fi
 echo "  Web UI: http://${HOST_IP}:${WEB_PORT_VAL}"
-echo "  Add USB/Serial adapters later: cd \"$INSTALL_DIR\" && ./scripts/add-usb-serial.sh"
-echo "  One-line update anytime:       curl -fsSL https://raw.githubusercontent.com/PiexlPuck/WEBNUT/main/scripts/install.sh | bash -s -- --update"
+if is_migration_pending; then
+  echo ""
+  echo "  MODE: NUT INACTIVE (Staged Migration — Phase 1 Complete)"
+  echo "  - A red banner will appear in the Web UI while NUT is inactive."
+  echo "  - Your existing host NUT remains active and untouched."
+  echo "  - Configure Hosts, Alerts, Recovery & NUT configs in the UI."
+  echo "  - When ready to remove host NUT & activate WEBNUT, run:"
+  echo "      cd \"$INSTALL_DIR\" && ./scripts/install.sh --complete-migration"
+else
+  echo "  Add USB/Serial adapters later: cd \"$INSTALL_DIR\" && ./scripts/add-usb-serial.sh"
+  echo "  One-line update anytime:       curl -fsSL https://raw.githubusercontent.com/PiexlPuck/WEBNUT/main/scripts/install.sh | bash -s -- --update"
+fi
 echo "=========================================================="

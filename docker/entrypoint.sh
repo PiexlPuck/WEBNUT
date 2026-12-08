@@ -32,7 +32,7 @@ EOF
 elif [ "${INTERNAL_NUT_PORT}" != "${NUT_PORT}" ]; then
   # Auto-migrate legacy v1 upsd.conf LISTEN port so it never collides with WebNUT Repeater on ${NUT_PORT}
   if grep -qE "^[[:space:]]*LISTEN[[:space:]]+(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+${NUT_PORT}([[:space:]]|$)" "${NUT_DIR}/upsd.conf"; then
-    sed -i -E "s|^([[:space:]]*LISTEN[[:space:]]+)(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+${NUT_PORT}([[:space:]]*.*)$|\\1127.0.0.1 ${INTERNAL_NUT_PORT}\\3|" "${NUT_DIR}/upsd.conf"
+    sed -i -E "s~^([[:space:]]*LISTEN[[:space:]]+)(0\.0\.0\.0|127\.0\.0\.1)[[:space:]]+${NUT_PORT}([[:space:]]*.*)$~\\1127.0.0.1 ${INTERNAL_NUT_PORT}\\3~" "${NUT_DIR}/upsd.conf"
   fi
 fi
 

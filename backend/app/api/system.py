@@ -55,6 +55,11 @@ async def _build_system_info(request: Request) -> SystemInfoResponse:
         node_name = link_status.node_name
         paired = link_status.paired
 
+    nut_active = bool(getattr(request.app.state, "nut_active", settings.webnut_nut_active))
+    ip_checker_flag = bool(
+        getattr(request.app.state, "ip_checker_enabled", settings.webnut_ip_checker_enabled)
+    )
+
     return SystemInfoResponse(
         role=role,
         version=read_local_version(settings.webnut_version_file),
@@ -63,7 +68,8 @@ async def _build_system_info(request: Request) -> SystemInfoResponse:
         node_name=node_name,
         paired=paired,
         instance_name=instance_name,
-        nut_active=bool(getattr(request.app.state, "nut_active", settings.webnut_nut_active)),
+        nut_active=nut_active,
+        ip_checker_enabled=ip_checker_flag and (not nut_active),
     )
 
 

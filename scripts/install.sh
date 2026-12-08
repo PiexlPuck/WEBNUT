@@ -294,15 +294,24 @@ run_env_wizard() {
   done
 
   local nut_active_val="true"
-  [ "$staged_migration" -eq 1 ] && nut_active_val="false"
+  local ip_checker_val="false"
+  if [ "$staged_migration" -eq 1 ]; then
+    nut_active_val="false"
+    local in_ip_checker=""
+    read_tty "Enable Active IP Checker during migration mode (manual-only LAN IP/hostname scan)? [y/N]: " in_ip_checker
+    if [ "${in_ip_checker:-N}" = "y" ] || [ "${in_ip_checker:-N}" = "Y" ]; then
+      ip_checker_val="true"
+    fi
+  fi
 
   cat > .env << EOF
 TZ=${TZ_VAL}
 WEB_PORT=${WEB_PORT_VAL}
 NUT_PORT=${NUT_PORT_VAL}
 WEBNUT_NUT_ACTIVE=${nut_active_val}
+WEBNUT_IP_CHECKER_ENABLED=${ip_checker_val}
 EOF
-  echo "Created $INSTALL_DIR/.env (WEBNUT_NUT_ACTIVE=${nut_active_val})"
+  echo "Created $INSTALL_DIR/.env (WEBNUT_NUT_ACTIVE=${nut_active_val}, WEBNUT_IP_CHECKER_ENABLED=${ip_checker_val})"
 }
 
 pull_repo_updates() {
@@ -408,10 +417,11 @@ complete_nut_migration() {
     echo "Check with 'sudo ss -ltnp | grep :${nut_port_val}' if WEBNUT fails to bind it."
   fi
 
-  # 4. Flip WEBNUT_NUT_ACTIVE=true and restart container
+  # 4. Flip WEBNUT_NUT_ACTIVE=true, disable migration-only IP checker, and restart container
   echo ""
   echo "--- Step 3: Activating NUT inside WEBNUT ---"
   set_env_var "WEBNUT_NUT_ACTIVE" "true" ".env"
+  set_env_var "WEBNUT_IP_CHECKER_ENABLED" "false" ".env"
   docker compose up -d
 
   echo "Waiting for WEBNUT API on port ${web_port_val}..."

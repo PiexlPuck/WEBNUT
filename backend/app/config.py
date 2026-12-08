@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     web_port: int = 8765
     nut_port: int = 3493
     webnut_nut_active: bool = True
+    webnut_ip_checker_enabled: bool = False
     webnut_internal_nut_port: int = 3494
     nut_host: str = "127.0.0.1"
     webnut_data_dir: Path = Path("/app/data")

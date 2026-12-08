@@ -16,6 +16,7 @@ import {
   Power,
   Radio,
   RefreshCw,
+  Search,
   Server,
   Settings2,
   Sliders,
@@ -39,6 +40,7 @@ export type NavTab =
   | "repeaters"
   | "repeater_link"
   | "hosts"
+  | "ip_checker"
   | "drills"
   | "clients"
   | "recorded_configs"
@@ -52,6 +54,7 @@ interface LayoutProps {
   role?: "main" | "repeater";
   instanceName?: string;
   nutActive?: boolean;
+  ipCheckerEnabled?: boolean;
   hostCount?: number;
   onRenameInstance?: (name: string) => Promise<void>;
   onOpenWizard?: () => void;
@@ -158,6 +161,7 @@ export function Layout({
   role = "main",
   instanceName = "WebNUT",
   nutActive = true,
+  ipCheckerEnabled = false,
   hostCount = 0,
   onRenameInstance,
   onOpenWizard,
@@ -173,7 +177,21 @@ export function Layout({
   onCheckUpdates,
   children,
 }: LayoutProps) {
-  const navGroups = role === "repeater" ? REPEATER_NAV_GROUPS : MAIN_NAV_GROUPS;
+  const baseGroups = role === "repeater" ? REPEATER_NAV_GROUPS : MAIN_NAV_GROUPS;
+  const navGroups =
+    role === "main" && ipCheckerEnabled && !nutActive
+      ? baseGroups.map((g) =>
+          g.id === "hosts_recovery"
+            ? {
+                ...g,
+                tabs: [
+                  ...g.tabs,
+                  { id: "ip_checker" as NavTab, label: "IP Checker", icon: Search },
+                ],
+              }
+            : g
+        )
+      : baseGroups;
   const activeGroup =
     navGroups.find((g) => g.tabs.some((t) => t.id === activeTab)) ?? navGroups[0];
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -284,7 +302,7 @@ export function Layout({
               className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-              <span>v{versionStatus?.current_version ?? "2.7.3"}</span>
+              <span>v{versionStatus?.current_version ?? "2.8.0"}</span>
             </button>
             <span
               title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
@@ -396,7 +414,7 @@ export function Layout({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-400 font-mono">
-                  v{versionStatus?.current_version ?? "2.7.3"}
+                  v{versionStatus?.current_version ?? "2.8.0"}
                 </span>
                 {versionStatus?.update_available && (
                   <span

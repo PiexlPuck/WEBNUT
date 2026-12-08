@@ -18,6 +18,9 @@ import type {
   HostPayload,
   HostRecord,
   HostTestRunResponse,
+  IpCheckerScanResponse,
+  IpCheckerStatus,
+  DiscoveredIpEntry,
   IntegrationApiKeyResponse,
   IntegrationSettingsUpdatePayload,
   IntegrationSettingsView,
@@ -522,6 +525,23 @@ export const api = {
     }),
   clearFlowDrillReports: () =>
     request<{ cleared: number }>("/api/drills/reports", {
+      method: "DELETE",
+    }),
+
+  // Active IP Checker (Opt-In Migration Mode Only)
+  getIpCheckerStatus: () => request<IpCheckerStatus>("/api/ip-checker/status"),
+  getIpCheckerEntries: () => request<DiscoveredIpEntry[]>("/api/ip-checker/entries"),
+  runIpCheckerScan: (subnet: string) =>
+    request<IpCheckerScanResponse>("/api/ip-checker/scan", {
+      method: "POST",
+      body: JSON.stringify({ subnet }),
+    }),
+  deleteIpCheckerEntry: (entryId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/ip-checker/entries/${entryId}`, {
+      method: "DELETE",
+    }),
+  clearIpCheckerEntries: () =>
+    request<{ deleted: number }>("/api/ip-checker/entries", {
       method: "DELETE",
     }),
 };

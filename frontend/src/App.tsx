@@ -9,6 +9,7 @@ import { DrillsPage } from "./pages/DrillsPage";
 import { EventsPage } from "./pages/EventsPage";
 import { HostsPage } from "./pages/HostsPage";
 import { IntegrationsPage } from "./pages/IntegrationsPage";
+import { IpCheckerPage } from "./pages/IpCheckerPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { NutClientsPage } from "./pages/NutClientsPage";
 import { NutConfigPage } from "./pages/NutConfigPage";
@@ -31,14 +32,18 @@ export function App() {
   const live = useLiveTelemetry();
 
   const role = live.systemInfo?.role ?? "main";
+  const nutActive = live.systemInfo?.nut_active ?? true;
+  const ipCheckerAvailable = Boolean(live.systemInfo?.ip_checker_enabled) && !nutActive;
   const instanceName =
     live.systemInfo?.instance_name || live.onboarding?.instance_name || "WebNUT";
 
   useEffect(() => {
     if (role === "repeater" && !REPEATER_ALLOWED_TABS.includes(activeTab)) {
       setActiveTab("repeater_link");
+    } else if (activeTab === "ip_checker" && live.systemInfo && !ipCheckerAvailable) {
+      setActiveTab("hosts");
     }
-  }, [role, activeTab]);
+  }, [role, activeTab, live.systemInfo, ipCheckerAvailable]);
 
   useEffect(() => {
     if (!wizardAutoChecked && live.onboarding) {
@@ -53,6 +58,8 @@ export function App() {
   const effectiveTab: NavTab =
     role === "repeater" && !REPEATER_ALLOWED_TABS.includes(activeTab)
       ? "repeater_link"
+      : activeTab === "ip_checker" && !ipCheckerAvailable
+      ? "hosts"
       : activeTab;
 
   const openNutClientSetup = (hostId: number) => {
@@ -90,7 +97,8 @@ export function App() {
     <Layout
       role={role}
       instanceName={instanceName}
-      nutActive={live.systemInfo?.nut_active ?? true}
+      nutActive={nutActive}
+      ipCheckerEnabled={ipCheckerAvailable}
       hostCount={live.hosts.length}
       onRenameInstance={handleRenameInstance}
       onOpenWizard={() => void handleOpenWizard()}
@@ -140,6 +148,7 @@ export function App() {
             onOpenNutClientSetup={openNutClientSetup}
           />
         )}
+        {effectiveTab === "ip_checker" && <IpCheckerPage />}
         {effectiveTab === "drills" && (
           <DrillsPage
             hosts={live.hosts}

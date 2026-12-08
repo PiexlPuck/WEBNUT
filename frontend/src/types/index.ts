@@ -818,6 +818,7 @@ export interface SystemInfo {
   paired: boolean;
   instance_name: string;
   nut_active?: boolean;
+  ip_checker_enabled?: boolean;
 }
 
 export interface OnboardingState {
@@ -1012,4 +1013,31 @@ export interface FlowDrillReportsSummary {
 export interface FlowDrillReportsResponse {
   summary: FlowDrillReportsSummary;
   reports: FlowDrillReportRecord[];
+}
+
+export interface DiscoveredIpEntry {
+  id: number;
+  ip_address: string;
+  hostname: string;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface IpCheckerStatus {
+  enabled: boolean;
+  migration_mode: boolean;
+  allowed: boolean;
+  scanning: boolean;
+  detected_subnets: string[];
+  last_scan_at: string | null;
+  last_scan_subnet: string | null;
+  count: number;
+}
+
+export interface IpCheckerScanResponse {
+  subnet: string;
+  scanned_count: number;
+  active_count: number;
+  scanned_at: string;
+  entries: DiscoveredIpEntry[];
 }

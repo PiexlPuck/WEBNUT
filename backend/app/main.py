@@ -15,6 +15,7 @@ from app.api.drills import router as drills_router
 from app.api.events import router as events_router
 from app.api.hosts import router as hosts_router
 from app.api.integrations import get_prometheus_metrics, router as integrations_router
+from app.api.ip_checker import router as ip_checker_router
 from app.api.notifications import router as notifications_router
 from app.api.nut import router as nut_router
 from app.api.orchestrator import router as orchestrator_router
@@ -31,6 +32,7 @@ from app.nut.supervisor import NutSupervisor
 from app.services.crypto import SecretBox
 from app.services.drill_scheduler import FlowDrillScheduler
 from app.services.event_log import EventLogService
+from app.services.ip_checker import ActiveIpCheckerService
 from app.services.repeater_agent import RepeaterAgent
 from app.services.repeater_hub import RepeaterHub
 from app.services.selftest_scheduler import SelfTestScheduler
@@ -121,6 +123,7 @@ async def lifespan(app: FastAPI):
 
     app.state.role = role
     app.state.nut_active = nut_active
+    app.state.ip_checker_enabled = bool(settings.webnut_ip_checker_enabled)
     app.state.db = db
     app.state.ws_hub = ws_hub
     app.state.event_log = event_log
@@ -130,6 +133,7 @@ async def lifespan(app: FastAPI):
     app.state.nut_client = nut_client
     app.state.dispatcher = dispatcher
     app.state.version_checker = version_checker
+    app.state.ip_checker = ActiveIpCheckerService(db, event_log)
     app.state.repeater = None
     app.state.repeater_hub = None
     app.state.repeater_agent = None
@@ -278,6 +282,7 @@ app = FastAPI(
 
 app.include_router(nut_router)
 app.include_router(hosts_router)
+app.include_router(ip_checker_router)
 app.include_router(orchestrator_router)
 app.include_router(notifications_router)
 app.include_router(events_router)

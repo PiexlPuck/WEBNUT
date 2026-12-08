@@ -977,6 +977,7 @@ class SystemInfoResponse(BaseModel):
     paired: bool = False
     instance_name: str = "WebNUT"
     nut_active: bool = True
+    ip_checker_enabled: bool = False
 
 
 class RepeaterJoinTokenCreateRequest(BaseModel):
@@ -1223,3 +1224,36 @@ class OnboardingStateUpdateRequest(BaseModel):
     completed: bool | None = None
     skipped: bool | None = None
     last_step: int | None = Field(default=None, ge=0, le=20)
+
+
+# --- Opt-In Manual Active IP Checker (Migration Mode Only) ---
+
+class DiscoveredIpEntry(BaseModel):
+    id: int
+    ip_address: str
+    hostname: str = ""
+    first_seen_at: str
+    last_seen_at: str
+
+
+class IpCheckerStatusResponse(BaseModel):
+    enabled: bool = False
+    migration_mode: bool = False
+    allowed: bool = False
+    scanning: bool = False
+    detected_subnets: list[str] = Field(default_factory=list)
+    last_scan_at: str | None = None
+    last_scan_subnet: str | None = None
+    count: int = 0
+
+
+class IpCheckerScanRequest(BaseModel):
+    subnet: str = Field(min_length=7, max_length=32)
+
+
+class IpCheckerScanResponse(BaseModel):
+    subnet: str
+    scanned_count: int
+    active_count: int
+    scanned_at: str
+    entries: list[DiscoveredIpEntry] = Field(default_factory=list)

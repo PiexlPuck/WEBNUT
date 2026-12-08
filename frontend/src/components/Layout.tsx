@@ -302,7 +302,7 @@ export function Layout({
               className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-              <span>v{versionStatus?.current_version ?? "2.8.0"}</span>
+              <span>v{versionStatus?.current_version ?? "2.8.1"}</span>
             </button>
             <span
               title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
@@ -414,7 +414,7 @@ export function Layout({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-400 font-mono">
-                  v{versionStatus?.current_version ?? "2.8.0"}
+                  v{versionStatus?.current_version ?? "2.8.1"}
                 </span>
                 {versionStatus?.update_available && (
                   <span
@@ -511,6 +511,16 @@ export function Layout({
                 </div>
               </div>
             </div>
+            {ipCheckerEnabled && (
+              <button
+                type="button"
+                onClick={() => onSelectTab("ip_checker")}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/30 hover:bg-rose-500/45 border border-rose-400/50 text-xs font-semibold text-white self-start sm:self-center"
+              >
+                <Search className="h-3.5 w-3.5" />
+                Active IP Checker
+              </button>
+            )}
           </div>
         )}
         {versionStatus?.update_available && !bannerDismissed && (

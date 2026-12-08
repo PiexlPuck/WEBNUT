@@ -35,6 +35,7 @@ interface HostsPageProps {
   telemetry: TelemetrySnapshot;
   onRefresh: () => Promise<void>;
   onOpenNutClientSetup: (hostId: number) => void;
+  onOpenIpChecker?: () => void;
 }
 
 const EMPTY_HOST: HostPayload = {
@@ -75,6 +76,7 @@ export function HostsPage({
   telemetry,
   onRefresh,
   onOpenNutClientSetup,
+  onOpenIpChecker,
 }: HostsPageProps) {
   const [policy, setPolicy] = useState<OrchestratorConfig>({
     monitored_ups: "",
@@ -373,6 +375,16 @@ export function HostsPage({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {onOpenIpChecker && (
+            <button
+              type="button"
+              onClick={onOpenIpChecker}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-sm font-medium text-indigo-300"
+            >
+              <Search className="h-4 w-4 text-indigo-400" />
+              Active IP Checker
+            </button>
+          )}
           <button
             onClick={openBulkTestModal}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-sm font-medium text-slate-200"

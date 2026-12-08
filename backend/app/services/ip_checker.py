@@ -197,17 +197,12 @@ class ActiveIpCheckerService:
                 now = utc_now_iso()
 
                 async with self.db.lock:
+                    await self.db.conn.execute("DELETE FROM discovered_ips")
                     for ip_str, hostname in resolved:
                         await self.db.conn.execute(
                             """
                             INSERT INTO discovered_ips (ip_address, hostname, first_seen_at, last_seen_at)
                             VALUES (?, ?, ?, ?)
-                            ON CONFLICT(ip_address) DO UPDATE SET
-                                hostname = CASE
-                                    WHEN excluded.hostname != '' THEN excluded.hostname
-                                    ELSE discovered_ips.hostname
-                                END,
-                                last_seen_at = excluded.last_seen_at
                             """,
                             (ip_str, hostname, now, now),
                         )

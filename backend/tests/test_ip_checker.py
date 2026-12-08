@@ -22,8 +22,8 @@ async def test_migration_v16_creates_discovered_ips_table(db):
 
 
 @pytest.mark.asyncio
-async def test_ip_checker_service_scan_upsert_and_numeric_sort(db, event_log):
-    alive_set = {"192.168.100.10", "192.168.100.2", "192.168.100.100"}
+async def test_ip_checker_service_scan_replaces_old_and_sorts_numerically(db, event_log):
+    alive_set = {"192.168.100.2"}
     hostnames = {
         "192.168.100.10": "proxmox-backup.lan",
         "192.168.100.2": "router.lan",
@@ -45,13 +45,13 @@ async def test_ip_checker_service_scan_upsert_and_numeric_sort(db, event_log):
     assert [e.ip_address for e in res1.entries] == ["192.168.100.2"]
     assert res1.entries[0].hostname == "router.lan"
 
-    # Scan full /25 covering .2, .10, .100; reverse DNS miss on .2 must preserve existing hostname
-    hostnames["192.168.100.2"] = ""
+    # Second scan with different active IPs must delete old .2 entry and store only the new scan results
+    alive_set.clear()
+    alive_set.update({"192.168.100.100", "192.168.100.10"})
     res2 = await svc.scan_subnet("192.168.100.0/25")
 
-    assert res2.active_count == 3
+    assert res2.active_count == 2
     assert [(e.ip_address, e.hostname) for e in res2.entries] == [
-        ("192.168.100.2", "router.lan"),
         ("192.168.100.10", "proxmox-backup.lan"),
         ("192.168.100.100", "proxmox.lan"),
     ]

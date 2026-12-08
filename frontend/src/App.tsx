@@ -146,6 +146,7 @@ export function App() {
             telemetry={live.telemetry}
             onRefresh={live.refreshAll}
             onOpenNutClientSetup={openNutClientSetup}
+            onOpenIpChecker={ipCheckerAvailable ? () => setActiveTab("ip_checker") : undefined}
           />
         )}
         {effectiveTab === "ip_checker" && <IpCheckerPage />}

@@ -101,7 +101,7 @@ export function IpCheckerPage() {
           </h2>
           <p className="text-xs text-slate-400 mt-1">
             Manual-only LAN scanner available during NUT Migration Mode. Only runs when you click
-            Scan Now and saves discovered IP addresses &amp; hostnames to the database.
+            Scan Now and replaces any previous saved scan results with the new IP addresses &amp; hostnames.
           </p>
         </div>
         <button

@@ -91,6 +91,7 @@ export function App() {
       role={role}
       instanceName={instanceName}
       nutActive={live.systemInfo?.nut_active ?? true}
+      hostCount={live.hosts.length}
       onRenameInstance={handleRenameInstance}
       onOpenWizard={() => void handleOpenWizard()}
       activeTab={effectiveTab}

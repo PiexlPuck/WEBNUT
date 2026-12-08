@@ -52,6 +52,7 @@ interface LayoutProps {
   role?: "main" | "repeater";
   instanceName?: string;
   nutActive?: boolean;
+  hostCount?: number;
   onRenameInstance?: (name: string) => Promise<void>;
   onOpenWizard?: () => void;
   activeTab: NavTab;
@@ -157,6 +158,7 @@ export function Layout({
   role = "main",
   instanceName = "WebNUT",
   nutActive = true,
+  hostCount = 0,
   onRenameInstance,
   onOpenWizard,
   activeTab,
@@ -237,14 +239,17 @@ export function Layout({
     <div className="min-h-screen bg-surface-950 text-slate-100 flex flex-col lg:flex-row">
       {/* Sidebar */}
       <aside className="w-full lg:w-64 lg:sticky lg:top-0 lg:h-screen bg-surface-900 border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col shrink-0">
-        <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
+        <div className="px-4 py-4 border-b border-slate-800/80 flex items-center justify-between gap-2 min-w-0 overflow-hidden">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="h-9 w-9 shrink-0 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
               <Zap className="h-5 w-5" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h1 className="text-base font-bold tracking-tight text-white truncate">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1
+                  title={instanceName || "WebNUT"}
+                  className="text-base font-bold tracking-tight text-white truncate"
+                >
                   {instanceName || "WebNUT"}
                 </h1>
                 {onRenameInstance && (
@@ -258,17 +263,17 @@ export function Layout({
                   </button>
                 )}
                 {role === "repeater" && (
-                  <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
                     Repeater
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-400 truncate">
                 {role === "repeater" ? "Remote UPS Repeater Node" : "UPS & Power Orchestrator"}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => {
                 setBannerDismissed(false);
@@ -279,7 +284,7 @@ export function Layout({
               className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-              <span>v{versionStatus?.current_version ?? "2.7.1"}</span>
+              <span>v{versionStatus?.current_version ?? "2.7.2"}</span>
             </button>
             <span
               title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
@@ -317,13 +322,14 @@ export function Layout({
                   <Icon className="h-4 w-4 shrink-0" />
                   <span>{group.label}</span>
                 </span>
-                {group.tabs.length > 1 && (
+                {group.id === "hosts_recovery" && (
                   <span
+                    title={`${hostCount} managed host${hostCount === 1 ? "" : "s"}`}
                     className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
                       active ? "bg-indigo-500/25 text-indigo-200" : "bg-surface-800 text-slate-500"
                     }`}
                   >
-                    {group.tabs.length}
+                    {hostCount}
                   </span>
                 )}
               </button>
@@ -390,7 +396,7 @@ export function Layout({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-400 font-mono">
-                  v{versionStatus?.current_version ?? "2.7.1"}
+                  v{versionStatus?.current_version ?? "2.7.2"}
                 </span>
                 {versionStatus?.update_available && (
                   <span

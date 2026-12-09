@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import aiohttp
@@ -26,6 +27,24 @@ class WebNutDisabledError(WebNutError):
     """Home Assistant endpoints are disabled in WebNUT."""
 
 
+_HOST_UNSAFE_RE = re.compile(r"[\s/?#@\\]|[\x00-\x1f\x7f]")
+
+
+def normalize_webnut_host(raw_host: str) -> str:
+    """Validate and normalize a WebNUT host or IP address without URL path/userinfo injection."""
+    cleaned = (raw_host or "").strip()
+    for prefix in ("https://", "http://"):
+        if cleaned.lower().startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+            break
+    cleaned = cleaned.rstrip("/")
+    if not cleaned or _HOST_UNSAFE_RE.search(cleaned):
+        raise ValueError("Invalid WebNUT host or IP address")
+    if ":" in cleaned and not (cleaned.startswith("[") and cleaned.endswith("]")):
+        raise ValueError("Enter host/IP without port (use the separate Port field)")
+    return cleaned
+
+
 class WebNutApiClient:
     """Minimal client for /api/integrations/homeassistant/* endpoints."""
 
@@ -39,8 +58,9 @@ class WebNutApiClient:
         verify_ssl: bool = True,
     ) -> None:
         self._session = session
+        safe_host = normalize_webnut_host(host)
         scheme = "https" if use_ssl else "http"
-        self.base_url = f"{scheme}://{host.strip().rstrip('/')}:{int(port)}"
+        self.base_url = f"{scheme}://{safe_host}:{int(port)}"
         self._api_key = (api_key or "").strip()
         self._verify_ssl = verify_ssl
 

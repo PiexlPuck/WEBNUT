@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { copyToClipboard } from "../utils/clipboard";
+import { safeHttpUrl } from "../utils/url";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import type {
@@ -371,11 +372,11 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {node.ui_url && (
+                    {safeHttpUrl(node.ui_url) && (
                       <a
-                        href={node.ui_url}
+                        href={safeHttpUrl(node.ui_url)!}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs font-medium text-indigo-300"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />

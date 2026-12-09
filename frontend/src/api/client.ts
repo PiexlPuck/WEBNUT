@@ -1,6 +1,7 @@
 import type {
   AppVersionStatus,
   ArpLookupResponse,
+  AuthStatus,
   CreateSecondaryUserResponse,
   EventLogPage,
   FlowDrillReportRecord,
@@ -24,7 +25,9 @@ import type {
   IntegrationApiKeyResponse,
   IntegrationSettingsUpdatePayload,
   IntegrationSettingsView,
+  MigrationPrecheckResponse,
   MonitorAccountRevealResponse,
+  NotificationProviderType,
   NotificationRuleItem,
   NotificationSettings,
   NutClientConfigRequest,
@@ -61,9 +64,14 @@ import type {
   SnmpUpsSetupPayload,
   SshDeployRequest,
   SshDeployResponse,
+  SshPublicKeyResponse,
   SystemInfo,
   TelemetrySnapshot,
   UpsCapabilitiesResponse,
+  WebhookProviderConfigPayload,
+  WebhookProviderConfigView,
+  WebhookProviderType,
+  WolDiagnosticResponse,
 } from "../types";
 
 export class ApiError extends Error {
@@ -145,6 +153,8 @@ export const api = {
       }
     ),
   getServices: () => request<NutServiceStatus[]>("/api/nut/services"),
+  getNutMigrationCheck: () =>
+    request<MigrationPrecheckResponse>("/api/nut/migration-check"),
   getNutConnection: () => request<NutConnectionConfigView>("/api/nut/connection"),
   testNutConnection: (host: string, port = 3493) =>
     request<NutConnectionTestResponse>("/api/nut/connection/test", {
@@ -203,6 +213,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ip_or_host: ipOrHost }),
     }),
+  getSshPublicKey: () => request<SshPublicKeyResponse>("/api/hosts/ssh-public-key"),
+  runWolDiagnostic: (hostId: number) =>
+    request<WolDiagnosticResponse>(`/api/hosts/${hostId}/wol-diagnostic`, {
+      method: "POST",
+    }),
   wakeHost: (id: number, trackRetries = true) =>
     request<{ started: boolean; host_id: number }>(`/api/hosts/${id}/wake`, {
       method: "POST",
@@ -252,12 +267,23 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+  updateWebhookProvider: (
+    providerType: WebhookProviderType,
+    payload: WebhookProviderConfigPayload
+  ) =>
+    request<WebhookProviderConfigView>(`/api/notifications/providers/${providerType}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   updateNotificationRules: (rules: NotificationRuleItem[]) =>
     request<NotificationRuleItem[]>("/api/notifications/rules", {
       method: "PUT",
       body: JSON.stringify({ rules }),
     }),
-  sendTestNotification: (priority = 0) =>
+  sendTestNotification: (
+    priority = 0,
+    providerType: NotificationProviderType = "pushover"
+  ) =>
     request<{
       success: boolean;
       provider: string;
@@ -266,7 +292,7 @@ export const api = {
       instance_name: string;
     }>("/api/notifications/test", {
         method: "POST",
-        body: JSON.stringify({ provider_type: "pushover", priority }),
+        body: JSON.stringify({ provider_type: providerType, priority }),
       }
     ),
 
@@ -526,6 +552,31 @@ export const api = {
   clearFlowDrillReports: () =>
     request<{ cleared: number }>("/api/drills/reports", {
       method: "DELETE",
+    }),
+
+  // Auth / Security
+  getAuthStatus: () => request<AuthStatus>("/api/auth/status"),
+  login: (username: string, password: string) =>
+    request<AuthStatus>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () =>
+    request<AuthStatus>("/api/auth/logout", { method: "POST" }),
+  updateAuthConfig: (payload: {
+    enabled: boolean;
+    username: string;
+    password?: string;
+    current_password?: string;
+  }) =>
+    request<AuthStatus>("/api/auth/config", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: payload.enabled,
+        username: payload.username,
+        password: payload.password ?? "",
+        current_password: payload.current_password ?? "",
+      }),
     }),
 
   // Active IP Checker (Opt-In Migration Mode Only)

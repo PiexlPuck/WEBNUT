@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
 from pathlib import Path
@@ -368,15 +369,20 @@ async def scan_snmp_ups(
     timeout: float = 25.0,
 ) -> list[ScannedSnmpDevice]:
     """Run `nut-scanner -S` safely without a shell to discover SNMP UPS units."""
+    clean_start = str(ipaddress.IPv4Address(start_ip.strip()))
+    clean_end = str(ipaddress.IPv4Address(end_ip.strip()))
+    clean_comm = community.strip() or "public"
+    if clean_comm.startswith("-") or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean_comm):
+        raise ValueError("Invalid SNMP community string")
     args = [
         "nut-scanner",
         "-S",
         "-s",
-        start_ip.strip(),
+        clean_start,
         "-e",
-        end_ip.strip(),
+        clean_end,
         "-c",
-        community.strip() or "public",
+        clean_comm,
     ]
     if snmp_version in ("v1", "v2c", "v3"):
         args.extend(["-v", snmp_version.lstrip("v")])

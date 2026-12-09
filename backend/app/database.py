@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
+import os
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
@@ -125,12 +128,23 @@ class Database:
 
     async def connect(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.db_path.parent, 0o700)
+        except OSError:
+            pass
         self._conn = await aiosqlite.connect(str(self.db_path))
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute("PRAGMA journal_mode=WAL;")
         await self._conn.execute("PRAGMA busy_timeout=15000;")
         await self._conn.execute("PRAGMA foreign_keys=ON;")
         await self._run_migrations()
+        for suffix in ("", "-wal", "-shm"):
+            candidate = Path(f"{self.db_path}{suffix}")
+            if candidate.exists():
+                try:
+                    os.chmod(candidate, 0o600)
+                except OSError:
+                    pass
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -731,6 +745,55 @@ class Database:
             )
             await self.conn.commit()
 
+        if 17 not in applied:
+            now = utc_now_iso()
+            session_secret = secrets.token_hex(32)
+            await self.conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS auth_config (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    username TEXT NOT NULL DEFAULT 'admin',
+                    password_hash TEXT NOT NULL DEFAULT '',
+                    password_salt TEXT NOT NULL DEFAULT '',
+                    session_secret TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                ALTER TABLE hosts ADD COLUMN ssh_auth_type TEXT NOT NULL DEFAULT 'password';
+                ALTER TABLE hosts ADD COLUMN ssh_private_key_enc TEXT NOT NULL DEFAULT '';
+                ALTER TABLE hosts ADD COLUMN wol_repeater_node_id INTEGER;
+                """
+            )
+            await self.conn.execute(
+                """
+                INSERT OR IGNORE INTO auth_config (
+                    id, enabled, username, password_hash, password_salt, session_secret, updated_at
+                ) VALUES (1, 0, 'admin', '', '', ?, ?)
+                """,
+                (session_secret, now),
+            )
+            await self.conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (17, ?)",
+                (now,),
+            )
+            await self.conn.commit()
+
+        if 18 not in applied:
+            now = utc_now_iso()
+            cols = {
+                r["name"]
+                for r in await self.fetch_all("PRAGMA table_info(hosts)")
+            }
+            if "ssh_host_key" not in cols:
+                await self.conn.execute(
+                    "ALTER TABLE hosts ADD COLUMN ssh_host_key TEXT NOT NULL DEFAULT ''"
+                )
+            await self.conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (18, ?)",
+                (now,),
+            )
+            await self.conn.commit()
+
     async def fetch_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         async with self.lock:
             cur = await self.conn.execute(sql, params)
@@ -750,14 +813,40 @@ class Database:
             return cur.lastrowid or 0
 
 
+def compute_openssh_fingerprint(host_key_entry: str) -> str:
+    """Compute SHA256:<base64> fingerprint from a '<key_type> <base64>' OpenSSH key string."""
+    parts = (host_key_entry or "").strip().split()
+    if len(parts) < 2:
+        return ""
+    try:
+        raw = base64.b64decode(parts[1].encode("ascii"))
+        digest = hashlib.sha256(raw).digest()
+        b64 = base64.b64encode(digest).decode("ascii").rstrip("=")
+        return f"SHA256:{b64}"
+    except Exception:
+        return ""
+
+
 def sanitize_host_row(row: dict[str, Any]) -> dict[str, Any]:
     """Strip encrypted SSH secret columns before broadcasting host rows over WebSocket."""
     cleaned = dict(row)
     pw_enc = str(cleaned.pop("ssh_password_enc", "") or "")
     sudo_enc = str(cleaned.pop("ssh_sudo_password_enc", "") or "")
+    key_enc = str(cleaned.pop("ssh_private_key_enc", "") or "")
+    host_key = str(cleaned.pop("ssh_host_key", "") or "")
     cleaned["ssh_password_configured"] = bool(pw_enc)
     cleaned["ssh_password"] = "********" if pw_enc else ""
     cleaned["ssh_sudo_password"] = "********" if sudo_enc else ""
+    cleaned["ssh_auth_type"] = str(cleaned.get("ssh_auth_type") or "password")
+    cleaned["ssh_private_key_configured"] = bool(key_enc)
+    cleaned["ssh_private_key"] = "********" if key_enc else ""
+    cleaned["ssh_host_key_pinned"] = bool(host_key)
+    cleaned["ssh_host_key_fingerprint"] = compute_openssh_fingerprint(host_key) if host_key else ""
+    cleaned["wol_repeater_node_id"] = (
+        int(cleaned["wol_repeater_node_id"])
+        if cleaned.get("wol_repeater_node_id") is not None
+        else None
+    )
     return cleaned
 
 

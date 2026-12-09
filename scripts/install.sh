@@ -120,19 +120,59 @@ is_port_in_use() {
   return 1
 }
 
+read_env_var() {
+  local key="$1"
+  local default_val="${2:-}"
+  local env_file="${3:-.env}"
+  if [ ! -f "$env_file" ]; then
+    printf "%s" "$default_val"
+    return
+  fi
+  local line val
+  line="$(grep -E "^[[:space:]]*${key}=" "$env_file" | tail -n 1 || true)"
+  if [ -z "$line" ]; then
+    printf "%s" "$default_val"
+    return
+  fi
+  val="${line#*=}"
+  val="$(printf "%s" "$val" | tr -d '\r')"
+  if [[ "$val" =~ ^\".*\"$ ]] || [[ "$val" =~ ^\'.*\'$ ]]; then
+    val="${val:1:${#val}-2}"
+  fi
+  printf "%s" "${val:-$default_val}"
+}
+
 set_env_var() {
   local key="$1"
   local val="$2"
   local env_file="${3:-.env}"
+  val="$(printf "%s" "$val" | tr -d '\r\n')"
   if [ ! -f "$env_file" ]; then
+    umask 077
     printf "%s=%s\n" "$key" "$val" > "$env_file"
+    chmod 600 "$env_file" 2>/dev/null || true
     return
   fi
-  if grep -qE "^[[:space:]]*${key}=" "$env_file"; then
-    sed -i -E "s|^[[:space:]]*${key}=.*$|${key}=${val}|" "$env_file"
-  else
-    printf "%s=%s\n" "$key" "$val" >> "$env_file"
-  fi
+  local tmp_env
+  tmp_env="$(mktemp)"
+  awk -v k="$key" -v v="$val" '
+    BEGIN { found = 0 }
+    $0 ~ "^[[:space:]]*" k "=" {
+      if (!found) {
+        print k "=" v
+        found = 1
+      }
+      next
+    }
+    { print }
+    END {
+      if (!found) {
+        print k "=" v
+      }
+    }
+  ' "$env_file" > "$tmp_env"
+  mv "$tmp_env" "$env_file"
+  chmod 600 "$env_file" 2>/dev/null || true
 }
 
 is_migration_pending() {
@@ -256,8 +296,14 @@ run_env_wizard() {
   local staged_migration="${1:-0}"
   local default_tz in_tz in_web in_nut use_anyway
   default_tz="$(detect_timezone)"
-  read_tty "Timezone (TZ) [${default_tz}]: " in_tz
-  TZ_VAL="${in_tz:-$default_tz}"
+  while true; do
+    read_tty "Timezone (TZ) [${default_tz}]: " in_tz
+    TZ_VAL="${in_tz:-$default_tz}"
+    if [[ "$TZ_VAL" =~ ^[A-Za-z0-9/_+-]+$ ]]; then
+      break
+    fi
+    echo "  Invalid timezone format. Use characters like UTC or Australia/Sydney."
+  done
 
   while true; do
     read_tty "Web UI Port (WEB_PORT) [8765]: " in_web
@@ -304,13 +350,17 @@ run_env_wizard() {
     fi
   fi
 
-  cat > .env << EOF
+  (
+    umask 077
+    cat > .env << EOF
 TZ=${TZ_VAL}
 WEB_PORT=${WEB_PORT_VAL}
 NUT_PORT=${NUT_PORT_VAL}
 WEBNUT_NUT_ACTIVE=${nut_active_val}
 WEBNUT_IP_CHECKER_ENABLED=${ip_checker_val}
 EOF
+  )
+  chmod 600 .env 2>/dev/null || true
   echo "Created $INSTALL_DIR/.env (WEBNUT_NUT_ACTIVE=${nut_active_val}, WEBNUT_IP_CHECKER_ENABLED=${ip_checker_val})"
 }
 
@@ -404,10 +454,8 @@ complete_nut_migration() {
   local nut_port_val="3493"
   local web_port_val="8765"
   if [ -f ".env" ]; then
-    # shellcheck disable=SC1091
-    set -a && source .env && set +a
-    nut_port_val="${NUT_PORT:-3493}"
-    web_port_val="${WEB_PORT:-8765}"
+    nut_port_val="$(read_env_var "NUT_PORT" "3493" ".env")"
+    web_port_val="$(read_env_var "WEB_PORT" "8765" ".env")"
   fi
 
   sleep 1
@@ -640,10 +688,9 @@ fi
 WEB_PORT_VAL="8765"
 NUT_ACTIVE_VAL="true"
 if [ -f ".env" ]; then
-  # shellcheck disable=SC1091
-  set -a && source .env && set +a
-  WEB_PORT_VAL="${WEB_PORT:-8765}"
-  NUT_ACTIVE_VAL="${WEBNUT_NUT_ACTIVE:-true}"
+  chmod 600 .env 2>/dev/null || true
+  WEB_PORT_VAL="$(read_env_var "WEB_PORT" "8765" ".env")"
+  NUT_ACTIVE_VAL="$(read_env_var "WEBNUT_NUT_ACTIVE" "true" ".env")"
 fi
 
 echo ""

@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Edit2,
   FlaskConical,
   Link2,
   Play,
   Plus,
+  Radio,
   Search,
   Settings,
   Terminal,
@@ -16,6 +19,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import { RecoveryBanner } from "../components/RecoveryBanner";
 import { WakeStateBadge } from "../components/StatusBadge";
+import { copyToClipboard } from "../utils/clipboard";
 import type {
   HostDisconnectPolicy,
   HostPayload,
@@ -24,15 +28,21 @@ import type {
   NutClientPlatform,
   OrchestratorConfig,
   OrchestratorState,
+  RepeaterNodeView,
   ShutdownMode,
   SshDeployResponse,
+  SshPublicKeyResponse,
   TelemetrySnapshot,
+  WolDiagnosticResponse,
 } from "../types";
 
 interface HostsPageProps {
   hosts: HostRecord[];
+  repeaterNodes?: RepeaterNodeView[];
   orchestrator: OrchestratorState;
   telemetry: TelemetrySnapshot;
+  prefillHost?: { name: string; ip_or_host: string } | null;
+  onClearPrefillHost?: () => void;
   onRefresh: () => Promise<void>;
   onOpenNutClientSetup: (hostId: number) => void;
   onOpenIpChecker?: () => void;
@@ -68,12 +78,19 @@ const EMPTY_HOST: HostPayload = {
   ssh_password: "",
   ssh_sudo_password: "",
   ssh_shutdown_cmd: "sudo -S shutdown -h now",
+  ssh_auth_type: "password",
+  ssh_private_key: "",
+  reset_ssh_host_key: false,
+  wol_repeater_node_id: null,
 };
 
 export function HostsPage({
   hosts,
+  repeaterNodes = [],
   orchestrator,
   telemetry,
+  prefillHost,
+  onClearPrefillHost,
   onRefresh,
   onOpenNutClientSetup,
   onOpenIpChecker,
@@ -123,6 +140,8 @@ export function HostsPage({
     ssh_username: "root",
     ssh_password: "",
     ssh_sudo_password: "",
+    ssh_auth_type: "password" as "password" | "key",
+    ssh_private_key: "",
     save_credentials: true,
     nut_username: "monuser",
     nut_password: "",
@@ -131,13 +150,55 @@ export function HostsPage({
   });
   const [deploying, setDeploying] = useState(false);
   const [deployResult, setDeployResult] = useState<SshDeployResponse | null>(null);
+  const [sshPubKey, setSshPubKey] = useState<SshPublicKeyResponse | null>(null);
+  const [copiedPubCmd, setCopiedPubCmd] = useState(false);
+  const [wolDiagResult, setWolDiagResult] = useState<{
+    host: HostRecord;
+    res: WolDiagnosticResponse;
+  } | null>(null);
+  const [diagLoadingId, setDiagLoadingId] = useState<number | null>(null);
 
   useEffect(() => {
     void (async () => {
       const cfg = await api.getOrchestratorConfig();
       setPolicy(cfg);
+      const pk = await api.getSshPublicKey().catch(() => null);
+      if (pk) setSshPubKey(pk);
     })();
   }, []);
+
+  useEffect(() => {
+    if (!prefillHost) return;
+    setEditingId(null);
+    setForm({
+      ...EMPTY_HOST,
+      name: prefillHost.name,
+      ip_or_host: prefillHost.ip_or_host,
+    });
+    setArpMsg(null);
+    setModalOpen(true);
+    onClearPrefillHost?.();
+
+    void (async () => {
+      setArpLoading(true);
+      try {
+        const res = await api.arpLookup(prefillHost.ip_or_host);
+        if (res.found && res.mac_address) {
+          setForm((prev) => ({
+            ...prev,
+            mac_address: prev.mac_address || res.mac_address || "",
+          }));
+          setArpMsg(`Resolved MAC via ${res.source}: ${res.mac_address}`);
+        } else {
+          setArpMsg("MAC address not in ARP cache — enter MAC manually.");
+        }
+      } catch {
+        // Ignore ARP prefill errors
+      } finally {
+        setArpLoading(false);
+      }
+    })();
+  }, [prefillHost, onClearPrefillHost]);
 
   const handleSavePolicy = async () => {
     setSavingPolicy(true);
@@ -195,6 +256,10 @@ export function HostsPage({
       ssh_password: h.ssh_password || "",
       ssh_sudo_password: h.ssh_sudo_password || "",
       ssh_shutdown_cmd: h.ssh_shutdown_cmd || "sudo -S shutdown -h now",
+      ssh_auth_type: h.ssh_auth_type || "password",
+      ssh_private_key: h.ssh_private_key || "",
+      reset_ssh_host_key: false,
+      wol_repeater_node_id: h.wol_repeater_node_id ?? null,
     });
     setArpMsg(null);
     setModalOpen(true);
@@ -208,12 +273,29 @@ export function HostsPage({
       ssh_username: h.ssh_username || "root",
       ssh_password: h.ssh_password || "",
       ssh_sudo_password: h.ssh_sudo_password || "",
+      ssh_auth_type: h.ssh_auth_type || "password",
+      ssh_private_key: h.ssh_private_key || "",
       save_credentials: true,
       nut_username: h.nut_client_user || "monuser",
       nut_password: "",
       final_delay: 5,
       shutdown_cmd: "/sbin/shutdown -h +0",
     });
+  };
+
+  const handleRunWolDiagnostic = async (h: HostRecord) => {
+    setDiagLoadingId(h.id);
+    try {
+      const res = await api.runWolDiagnostic(h.id);
+      setWolDiagResult({ host: h, res });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        msg: err instanceof ApiError ? err.message : "WoL diagnostic failed",
+      });
+    } finally {
+      setDiagLoadingId(null);
+    }
   };
 
   const handleRunSshDeploy = async () => {
@@ -723,6 +805,15 @@ export function HostsPage({
                         <Link2 className="h-3 w-3" />
                       </button>
                       <button
+                        onClick={() => void handleRunWolDiagnostic(h)}
+                        disabled={diagLoadingId === h.id}
+                        title="Send WoL Packet & Inspect Interfaces/Relay"
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-indigo-300 text-xs disabled:opacity-50"
+                      >
+                        <Radio className="h-3 w-3" />
+                        {diagLoadingId === h.id ? "..." : "WoL Diag"}
+                      </button>
+                      <button
                         onClick={() => void api.wakeHost(h.id, true)}
                         title="Wake Now"
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs"
@@ -949,11 +1040,61 @@ export function HostsPage({
             </div>
           </div>
 
-          {/* Optional Saved Encrypted SSH Credentials */}
+          {/* WoL Relay Node (Cross-VLAN) & Optional Saved SSH Credentials */}
           <div className="pt-3 border-t border-slate-800 space-y-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Optional Saved SSH Credentials (Encrypted at Rest)
-            </h4>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Wake-on-LAN Relay Route (for cross-VLAN / multi-subnet hosts)
+              </label>
+              <select
+                value={form.wol_repeater_node_id ?? ""}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    wol_repeater_node_id: e.target.value ? Number(e.target.value) : null,
+                  })
+                }
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              >
+                <option value="">Local WebNUT Network Interfaces (Default)</option>
+                {repeaterNodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    Relay via Repeater: {n.name} ({n.online ? `online • ${n.remote_ip}` : "offline"})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Optional Saved SSH Credentials (Encrypted at Rest)
+              </h4>
+              <div className="flex rounded-lg bg-surface-950 border border-slate-700 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, ssh_auth_type: "password" })}
+                  className={`px-2.5 py-1 rounded ${
+                    form.ssh_auth_type === "password"
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, ssh_auth_type: "key" })}
+                  className={`px-2.5 py-1 rounded ${
+                    form.ssh_auth_type === "key"
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  SSH Key
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <input
                 type="number"
@@ -968,13 +1109,23 @@ export function HostsPage({
                 placeholder="SSH username"
                 className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
               />
-              <input
-                type="password"
-                value={form.ssh_password}
-                onChange={(e) => setForm({ ...form, ssh_password: e.target.value })}
-                placeholder="SSH password"
-                className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
-              />
+              {form.ssh_auth_type === "password" ? (
+                <input
+                  type="password"
+                  value={form.ssh_password}
+                  onChange={(e) => setForm({ ...form, ssh_password: e.target.value })}
+                  placeholder="SSH password"
+                  className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
+                />
+              ) : (
+                <input
+                  type="password"
+                  value={form.ssh_sudo_password}
+                  onChange={(e) => setForm({ ...form, ssh_sudo_password: e.target.value })}
+                  placeholder="Sudo password (optional)"
+                  className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
+                />
+              )}
               <input
                 value={form.ssh_shutdown_cmd}
                 onChange={(e) => setForm({ ...form, ssh_shutdown_cmd: e.target.value })}
@@ -982,6 +1133,69 @@ export function HostsPage({
                 className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
               />
             </div>
+
+            {form.ssh_auth_type === "key" && (
+              <div className="rounded-lg border border-slate-800 bg-surface-950 p-3 space-y-2 text-xs">
+                {sshPubKey && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                      <span>
+                        WebNUT Instance Public Key (<code className="text-indigo-300">{sshPubKey.fingerprint}</code>) — add to target <code>~/.ssh/authorized_keys</code>:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void copyToClipboard(sshPubKey.install_command).then((ok) => {
+                            if (ok) {
+                              setCopiedPubCmd(true);
+                              window.setTimeout(() => setCopiedPubCmd(false), 2000);
+                            }
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 text-[11px] text-indigo-300 shrink-0"
+                      >
+                        {copiedPubCmd ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copiedPubCmd ? "Copied cmd" : "Copy setup cmd"}
+                      </button>
+                    </div>
+                    <code className="block break-all text-[11px] font-mono text-slate-400">
+                      {sshPubKey.public_key}
+                    </code>
+                  </div>
+                )}
+                <textarea
+                  rows={2}
+                  value={form.ssh_private_key}
+                  onChange={(e) => setForm({ ...form, ssh_private_key: e.target.value })}
+                  placeholder="Optional custom private key PEM (leave blank to use WebNUT's built-in Ed25519 instance key)"
+                  className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-[11px] font-mono text-white"
+                />
+              </div>
+            )}
+
+            {editingId !== null &&
+              hosts.find((item) => item.id === editingId)?.ssh_host_key_pinned && (
+                <div className="rounded-lg border border-slate-800 bg-surface-950 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-300">
+                    Pinned SSH Host Key:{" "}
+                    <code className="text-emerald-300 font-mono">
+                      {hosts.find((item) => item.id === editingId)?.ssh_host_key_fingerprint ||
+                        "Pinned (TOFU)"}
+                    </code>
+                  </span>
+                  <label className="inline-flex items-center gap-2 text-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.reset_ssh_host_key)}
+                      onChange={(e) =>
+                        setForm({ ...form, reset_ssh_host_key: e.target.checked })
+                      }
+                      className="rounded border-slate-600 bg-surface-950 text-amber-500"
+                    />
+                    Reset pinned host key (re-trust on next SSH connection)
+                  </label>
+                </div>
+              )}
           </div>
 
           <div className="flex flex-wrap gap-6 pt-1">
@@ -1071,6 +1285,22 @@ export function HostsPage({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
+              <label className="block text-xs text-slate-400 mb-1">Auth Method</label>
+              <select
+                value={sshForm.ssh_auth_type}
+                onChange={(e) =>
+                  setSshForm({
+                    ...sshForm,
+                    ssh_auth_type: e.target.value as "password" | "key",
+                  })
+                }
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
+              >
+                <option value="password">Password Authentication</option>
+                <option value="key">SSH Key Authentication</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-xs text-slate-400 mb-1">SSH Username</label>
               <input
                 value={sshForm.ssh_username}
@@ -1078,15 +1308,17 @@ export function HostsPage({
                 className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">SSH Password</label>
-              <input
-                type="password"
-                value={sshForm.ssh_password}
-                onChange={(e) => setSshForm({ ...sshForm, ssh_password: e.target.value })}
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-              />
-            </div>
+            {sshForm.ssh_auth_type === "password" && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">SSH Password</label>
+                <input
+                  type="password"
+                  value={sshForm.ssh_password}
+                  onChange={(e) => setSshForm({ ...sshForm, ssh_password: e.target.value })}
+                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+                />
+              </div>
+            )}
             <div>
               <label className="block text-xs text-slate-400 mb-1">SSH Port</label>
               <input
@@ -1152,7 +1384,11 @@ export function HostsPage({
             </button>
             <button
               onClick={() => void handleRunSshDeploy()}
-              disabled={deploying || !sshForm.ssh_username.trim() || !sshForm.ssh_password.trim()}
+              disabled={
+                deploying ||
+                !sshForm.ssh_username.trim() ||
+                (sshForm.ssh_auth_type === "password" && !sshForm.ssh_password.trim())
+              }
               className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white disabled:opacity-50"
             >
               {deploying ? "Deploying via SSH/SFTP..." : "Deploy NUT Client Now"}
@@ -1378,6 +1614,62 @@ export function HostsPage({
             </button>
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={wolDiagResult !== null}
+        title={`Wake-on-LAN Diagnostic — ${wolDiagResult?.host.name ?? ""}`}
+        onClose={() => setWolDiagResult(null)}
+        maxWidth="max-w-lg"
+      >
+        {wolDiagResult && (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-2 rounded-xl bg-surface-950 border border-slate-800 p-3">
+              <div>
+                <div className="text-slate-400">Target MAC</div>
+                <div className="font-mono text-white">{wolDiagResult.res.mac_address}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Relay Route</div>
+                <div className="font-mono text-indigo-300">
+                  {wolDiagResult.res.relay_mode}
+                  {wolDiagResult.res.relay_node_name
+                    ? ` (${wolDiagResult.res.relay_node_name})`
+                    : ""}
+                </div>
+              </div>
+            </div>
+            {wolDiagResult.res.error && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200">
+                {wolDiagResult.res.error}
+              </div>
+            )}
+            <div>
+              <div className="text-slate-400 mb-1">Active Interfaces Discovered</div>
+              <div className="rounded-lg bg-surface-950 border border-slate-800 p-2.5 font-mono text-[11px] text-slate-300 space-y-0.5">
+                {wolDiagResult.res.discovered_interfaces.length > 0
+                  ? wolDiagResult.res.discovered_interfaces.map((iface, i) => (
+                      <div key={i}>{iface}</div>
+                    ))
+                  : "None detected"}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-400 mb-1">Magic Packet Targets Sent (UDP Ports 9 &amp; 7)</div>
+              <div className="rounded-lg bg-surface-950 border border-slate-800 p-2.5 font-mono text-[11px] text-emerald-300 break-all">
+                {wolDiagResult.res.targets_sent.join(", ") || "None"}
+              </div>
+            </div>
+            <div className="flex justify-end pt-2 border-t border-slate-800">
+              <button
+                onClick={() => setWolDiagResult(null)}
+                className="px-4 py-1.5 rounded-lg bg-surface-800 text-xs text-slate-200"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog

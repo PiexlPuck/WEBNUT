@@ -14,6 +14,7 @@ from app.models.schemas import (
     CreateSecondaryUserRequest,
     CreateSecondaryUserResponse,
     HardwareScanResponse,
+    MigrationPrecheckResponse,
     MonitorAccountRevealResponse,
     NutClientConfigRequest,
     NutClientConfigResponse,
@@ -245,6 +246,16 @@ async def get_repeater_status(request: Request) -> RepeaterStatusResponse:
     return RepeaterStatusResponse.model_validate(repeater.get_status())
 
 
+@router.get("/migration-check", response_model=MigrationPrecheckResponse)
+async def get_nut_migration_check(request: Request) -> MigrationPrecheckResponse:
+    manager = request.app.state.nut_manager
+    nut_active = bool(getattr(request.app.state, "nut_active", True))
+    return manager.get_migration_precheck(
+        migration_mode=(not nut_active),
+        repeater_port=int(settings.nut_port),
+    )
+
+
 @router.get("/config/{filename}", response_model=NutConfigReadResponse)
 async def get_nut_config(filename: NutConfigFile, request: Request) -> NutConfigReadResponse:
     manager = request.app.state.nut_manager
@@ -366,11 +377,19 @@ async def update_nut_connection(
     request: Request,
 ) -> NutConnectionConfigView:
     db = request.app.state.db
+    secret_box = getattr(request.app.state, "secret_box", None)
     existing = await _get_connection_row(db)
-    password = (
-        str(existing.get("password") or "")
-        if payload.password == SECRET_MASK
-        else payload.password
+    existing_pw_raw = str(existing.get("password") or "")
+    existing_pw = (
+        secret_box.decrypt_or_plain(existing_pw_raw)
+        if secret_box is not None
+        else existing_pw_raw
+    )
+    plain_password = existing_pw if payload.password == SECRET_MASK else payload.password
+    stored_password = (
+        secret_box.encrypt_prefixed(plain_password)
+        if (secret_box is not None and plain_password)
+        else plain_password
     )
     target_host = settings.nut_host if payload.mode == "local" else payload.host.strip()
     if payload.mode == "local":
@@ -401,7 +420,7 @@ async def update_nut_connection(
             target_host,
             target_port,
             payload.username.strip(),
-            password,
+            stored_password,
             now,
         ),
     )

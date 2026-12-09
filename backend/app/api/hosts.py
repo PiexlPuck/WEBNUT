@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import secrets
 from fastapi import APIRouter, HTTPException, Request
 
-from app.database import fetch_public_hosts, utc_now_iso
+from app.database import compute_openssh_fingerprint, fetch_public_hosts, utc_now_iso
 from app.models.schemas import (
     SECRET_MASK,
     ArpLookupRequest,
@@ -21,7 +22,9 @@ from app.models.schemas import (
     NutClientConfigResponse,
     SshDeployRequest,
     SshDeployResponse,
+    SshPublicKeyResponse,
     SshTestRequest,
+    WolDiagnosticResponse,
 )
 from app.nut.client_config import detect_local_lan_ip
 from app.nut.client_config_store import upsert_client_config_record
@@ -30,7 +33,7 @@ from app.services.ssh_deployer import (
     deploy_nut_client_ssh,
     test_ssh_connection,
 )
-from app.wol.magic_packet import normalize_mac
+from app.wol.magic_packet import discover_lan_broadcasts, normalize_mac, send_wol_packet
 from app.wol.network import resolve_mac_from_arp
 
 router = APIRouter(prefix="/api/hosts", tags=["hosts"])
@@ -46,6 +49,11 @@ def _slugify_virtual_ups(name: str, fallback_id: int | None = None) -> str:
 def _row_to_host(row: dict) -> HostRecord:
     pw_enc = str(row.get("ssh_password_enc") or "")
     sudo_enc = str(row.get("ssh_sudo_password_enc") or "")
+    key_enc = str(row.get("ssh_private_key_enc") or "")
+    host_key = str(row.get("ssh_host_key") or "")
+    auth_raw = str(row.get("ssh_auth_type") or "password")
+    ssh_auth_type = "key" if auth_raw == "key" else "password"
+    relay_raw = row.get("wol_repeater_node_id")
     return HostRecord(
         id=int(row["id"]),
         name=row["name"],
@@ -93,7 +101,13 @@ def _row_to_host(row: dict) -> HostRecord:
         ssh_password=SECRET_MASK if pw_enc else "",
         ssh_sudo_password=SECRET_MASK if sudo_enc else "",
         ssh_shutdown_cmd=str(row.get("ssh_shutdown_cmd") or "sudo -S shutdown -h now"),
+        ssh_auth_type=ssh_auth_type,  # type: ignore[arg-type]
+        ssh_private_key=SECRET_MASK if key_enc else "",
+        wol_repeater_node_id=int(relay_raw) if relay_raw is not None else None,
         ssh_password_configured=bool(pw_enc),
+        ssh_private_key_configured=bool(key_enc),
+        ssh_host_key_pinned=bool(host_key),
+        ssh_host_key_fingerprint=compute_openssh_fingerprint(host_key) if host_key else "",
         is_online=bool(row["is_online"]),
         last_seen_at=row["last_seen_at"],
         was_online_before_outage=bool(row["was_online_before_outage"]),
@@ -126,6 +140,11 @@ async def create_host(payload: HostCreate, request: Request) -> HostRecord:
     secret_box = request.app.state.secret_box
     pw_enc = secret_box.encrypt(payload.ssh_password) if payload.ssh_password else ""
     sudo_enc = secret_box.encrypt(payload.ssh_sudo_password) if payload.ssh_sudo_password else ""
+    key_enc = (
+        secret_box.encrypt(payload.ssh_private_key)
+        if payload.ssh_private_key and payload.ssh_private_key != SECRET_MASK
+        else ""
+    )
     v_ups = payload.virtual_ups_name.strip() or _slugify_virtual_ups(payload.name)
 
     now = utc_now_iso()
@@ -141,8 +160,9 @@ async def create_host(payload: HostCreate, request: Request) -> HostRecord:
             shutdown_battery_pct, shutdown_ob_delay_sec, disconnect_policy,
             disconnect_grace_sec, ssh_port, ssh_username, ssh_password_enc,
             ssh_sudo_password_enc, ssh_shutdown_cmd,
+            ssh_auth_type, ssh_private_key_enc, wol_repeater_node_id,
             created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             payload.name.strip(),
@@ -174,6 +194,9 @@ async def create_host(payload: HostCreate, request: Request) -> HostRecord:
             pw_enc,
             sudo_enc,
             payload.ssh_shutdown_cmd.strip() or "sudo -S shutdown -h now",
+            payload.ssh_auth_type,
+            key_enc,
+            payload.wol_repeater_node_id,
             now,
             now,
         ),
@@ -207,16 +230,46 @@ async def update_host(host_id: int, payload: HostUpdate, request: Request) -> Ho
         raise HTTPException(status_code=422, detail="check_port is required when check_method is 'tcp'")
 
     secret_box = request.app.state.secret_box
-    pw_enc = (
-        str(existing.get("ssh_password_enc") or "")
-        if payload.ssh_password == SECRET_MASK
-        else (secret_box.encrypt(payload.ssh_password) if payload.ssh_password else "")
+    ssh_target_changed = (
+        payload.ip_or_host.strip() != str(existing.get("ip_or_host") or "").strip()
+        or int(payload.ssh_port) != int(existing.get("ssh_port") or 22)
+        or payload.ssh_username.strip() != str(existing.get("ssh_username") or "").strip()
     )
-    sudo_enc = (
-        str(existing.get("ssh_sudo_password_enc") or "")
-        if payload.ssh_sudo_password == SECRET_MASK
-        else (secret_box.encrypt(payload.ssh_sudo_password) if payload.ssh_sudo_password else "")
-    )
+    if ssh_target_changed:
+        # Never carry saved encrypted SSH secrets across a changed IP/hostname, port, or SSH user
+        pw_enc = (
+            secret_box.encrypt(payload.ssh_password)
+            if (payload.ssh_password and payload.ssh_password != SECRET_MASK)
+            else ""
+        )
+        sudo_enc = (
+            secret_box.encrypt(payload.ssh_sudo_password)
+            if (payload.ssh_sudo_password and payload.ssh_sudo_password != SECRET_MASK)
+            else ""
+        )
+        key_enc = (
+            secret_box.encrypt(payload.ssh_private_key)
+            if (payload.ssh_private_key and payload.ssh_private_key != SECRET_MASK)
+            else ""
+        )
+        host_key = ""
+    else:
+        pw_enc = (
+            str(existing.get("ssh_password_enc") or "")
+            if payload.ssh_password == SECRET_MASK
+            else (secret_box.encrypt(payload.ssh_password) if payload.ssh_password else "")
+        )
+        sudo_enc = (
+            str(existing.get("ssh_sudo_password_enc") or "")
+            if payload.ssh_sudo_password == SECRET_MASK
+            else (secret_box.encrypt(payload.ssh_sudo_password) if payload.ssh_sudo_password else "")
+        )
+        key_enc = (
+            str(existing.get("ssh_private_key_enc") or "")
+            if payload.ssh_private_key == SECRET_MASK
+            else (secret_box.encrypt(payload.ssh_private_key) if payload.ssh_private_key else "")
+        )
+        host_key = "" if payload.reset_ssh_host_key else str(existing.get("ssh_host_key") or "")
     v_ups = payload.virtual_ups_name.strip() or _slugify_virtual_ups(payload.name, host_id)
 
     now = utc_now_iso()
@@ -252,6 +305,10 @@ async def update_host(host_id: int, payload: HostUpdate, request: Request) -> Ho
             ssh_password_enc = ?,
             ssh_sudo_password_enc = ?,
             ssh_shutdown_cmd = ?,
+            ssh_auth_type = ?,
+            ssh_private_key_enc = ?,
+            ssh_host_key = ?,
+            wol_repeater_node_id = ?,
             updated_at = ?
         WHERE id = ?
         """,
@@ -285,6 +342,10 @@ async def update_host(host_id: int, payload: HostUpdate, request: Request) -> Ho
             pw_enc,
             sudo_enc,
             payload.ssh_shutdown_cmd.strip() or "sudo -S shutdown -h now",
+            payload.ssh_auth_type,
+            key_enc,
+            host_key,
+            payload.wol_repeater_node_id,
             now,
             host_id,
         ),
@@ -321,9 +382,76 @@ async def delete_host(host_id: int, request: Request) -> dict:
     return {"deleted": True, "id": host_id}
 
 
+@router.get("/ssh-public-key", response_model=SshPublicKeyResponse)
+async def get_instance_ssh_public_key(request: Request) -> SshPublicKeyResponse:
+    key_store = request.app.state.ssh_key_store
+    pub = key_store.get_public_key().replace('"', "").replace("\n", "").replace("\r", "")
+    fp = key_store.get_fingerprint()
+    lan_ip = detect_local_lan_ip()
+    from_clause = f'from="{lan_ip}" ' if lan_ip and not lan_ip.startswith("127.") else ""
+    cmd = (
+        f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
+        f"printf '%s\\n' '{from_clause}{pub}' >> ~/.ssh/authorized_keys && "
+        f"chmod 600 ~/.ssh/authorized_keys"
+    )
+    return SshPublicKeyResponse(public_key=pub, fingerprint=fp, install_command=cmd)
+
+
 @router.post("/arp-lookup", response_model=ArpLookupResponse)
 async def arp_lookup(payload: ArpLookupRequest) -> ArpLookupResponse:
     return await resolve_mac_from_arp(payload.ip_or_host)
+
+
+@router.post("/{host_id}/wol-diagnostic", response_model=WolDiagnosticResponse)
+async def wol_diagnostic(host_id: int, request: Request) -> WolDiagnosticResponse:
+    db = request.app.state.db
+    host = await db.fetch_one("SELECT * FROM hosts WHERE id = ?", (host_id,))
+    if host is None:
+        raise HTTPException(status_code=404, detail="Host not found")
+
+    mac = str(host["mac_address"])
+    subnet_brd = host.get("subnet_broadcast")
+    relay_node_id = host.get("wol_repeater_node_id")
+    repeater_hub = getattr(request.app.state, "repeater_hub", None)
+
+    if relay_node_id and repeater_hub is not None:
+        node_name = repeater_hub.get_node_name(int(relay_node_id))
+        try:
+            rpc_res = await repeater_hub.send_wol_via_repeater(int(relay_node_id), mac, subnet_brd)
+            return WolDiagnosticResponse(
+                ok=True,
+                mac_address=mac,
+                relay_mode="repeater",
+                relay_node_name=node_name,
+                discovered_interfaces=list(rpc_res.get("interfaces") or []),
+                targets_sent=list(rpc_res.get("targets") or []),
+            )
+        except Exception as exc:
+            targets = await asyncio.to_thread(send_wol_packet, mac, subnet_brd)
+            ifaces = [
+                f"{lip or 'any'} -> {brd}" for lip, brd in await asyncio.to_thread(discover_lan_broadcasts)
+            ]
+            return WolDiagnosticResponse(
+                ok=True,
+                mac_address=mac,
+                relay_mode="local_fallback",
+                relay_node_name=node_name,
+                discovered_interfaces=ifaces,
+                targets_sent=targets,
+                error=f"Repeater '{node_name}' offline/unreachable ({exc}); fell back to local interfaces.",
+            )
+
+    targets = await asyncio.to_thread(send_wol_packet, mac, subnet_brd)
+    ifaces = [
+        f"{lip or 'any'} -> {brd}" for lip, brd in await asyncio.to_thread(discover_lan_broadcasts)
+    ]
+    return WolDiagnosticResponse(
+        ok=True,
+        mac_address=mac,
+        relay_mode="local",
+        discovered_interfaces=ifaces,
+        targets_sent=targets,
+    )
 
 
 @router.post("/{host_id}/wake")
@@ -362,20 +490,43 @@ async def test_host_ssh(host_id: int, payload: SshTestRequest, request: Request)
         raise HTTPException(status_code=404, detail="Host not found")
 
     secret_box = request.app.state.secret_box
+    key_store = getattr(request.app.state, "ssh_key_store", None)
+    auth_type = payload.ssh_auth_type or str(host.get("ssh_auth_type") or "password")
     password = (
         secret_box.decrypt(str(host.get("ssh_password_enc") or ""))
         if payload.ssh_password == SECRET_MASK or not payload.ssh_password
         else payload.ssh_password
     )
-    if not password:
+    private_key_pem = ""
+    if auth_type == "key":
+        if payload.ssh_private_key and payload.ssh_private_key != SECRET_MASK:
+            private_key_pem = payload.ssh_private_key
+        elif str(host.get("ssh_private_key_enc") or ""):
+            private_key_pem = secret_box.decrypt(str(host.get("ssh_private_key_enc") or ""))
+        elif key_store is not None:
+            private_key_pem = key_store.get_private_key_pem()
+        if not private_key_pem:
+            raise HTTPException(status_code=422, detail="SSH private key is not available")
+    elif not password:
         raise HTTPException(status_code=422, detail="SSH password is required")
 
-    ok, detail = await test_ssh_connection(
+    expected_host_key = "" if payload.reset_ssh_host_key else str(host.get("ssh_host_key") or "")
+    ok, detail, observed_key = await test_ssh_connection(
         str(host["ip_or_host"]),
         payload.ssh_port,
         payload.ssh_username.strip(),
         password,
+        ssh_auth_type=auth_type,
+        private_key_pem=private_key_pem,
+        expected_host_key=expected_host_key,
     )
+    if ok and observed_key and observed_key != str(host.get("ssh_host_key") or ""):
+        await db.execute(
+            "UPDATE hosts SET ssh_host_key = ?, updated_at = ? WHERE id = ?",
+            (observed_key, utc_now_iso(), host_id),
+        )
+        all_rows = await fetch_public_hosts(db)
+        await request.app.state.ws_hub.broadcast("hosts", all_rows)
     return {"ok": ok, "detail": detail}
 
 
@@ -391,6 +542,8 @@ async def deploy_host_nut_client(
         raise HTTPException(status_code=404, detail="Host not found")
 
     secret_box = request.app.state.secret_box
+    key_store = getattr(request.app.state, "ssh_key_store", None)
+    auth_type = payload.ssh_auth_type or str(host.get("ssh_auth_type") or "password")
     ssh_password = (
         secret_box.decrypt(str(host.get("ssh_password_enc") or ""))
         if payload.ssh_password == SECRET_MASK or not payload.ssh_password
@@ -401,7 +554,17 @@ async def deploy_host_nut_client(
         if payload.ssh_sudo_password == SECRET_MASK
         else payload.ssh_sudo_password
     )
-    if not ssh_password:
+    private_key_pem = ""
+    if auth_type == "key":
+        if payload.ssh_private_key and payload.ssh_private_key != SECRET_MASK:
+            private_key_pem = payload.ssh_private_key
+        elif str(host.get("ssh_private_key_enc") or ""):
+            private_key_pem = secret_box.decrypt(str(host.get("ssh_private_key_enc") or ""))
+        elif key_store is not None:
+            private_key_pem = key_store.get_private_key_pem()
+        if not private_key_pem:
+            raise HTTPException(status_code=422, detail="SSH private key is not available")
+    elif not ssh_password:
         raise HTTPException(status_code=422, detail="SSH password is required")
 
     virtual_ups = _slugify_virtual_ups(host["name"], host_id)
@@ -426,6 +589,7 @@ async def deploy_host_nut_client(
     if not nut_password:
         nut_password = secrets.token_urlsafe(16)
 
+    expected_host_key = "" if payload.reset_ssh_host_key else str(host.get("ssh_host_key") or "")
     result = await deploy_nut_client_ssh(
         host=str(host["ip_or_host"]),
         port=payload.ssh_port,
@@ -439,16 +603,26 @@ async def deploy_host_nut_client(
         nut_password=nut_password,
         final_delay=payload.final_delay,
         shutdown_cmd=payload.shutdown_cmd,
+        ssh_auth_type=auth_type,
+        private_key_pem=private_key_pem,
+        expected_host_key=expected_host_key,
     )
 
     now = utc_now_iso()
+    new_host_key = result.observed_host_key or expected_host_key
     if payload.save_credentials:
-        pw_enc = secret_box.encrypt(ssh_password)
+        pw_enc = secret_box.encrypt(ssh_password) if ssh_password else ""
         sudo_enc = secret_box.encrypt(sudo_password) if sudo_password else ""
+        key_enc = (
+            secret_box.encrypt(payload.ssh_private_key)
+            if (auth_type == "key" and payload.ssh_private_key and payload.ssh_private_key != SECRET_MASK)
+            else str(host.get("ssh_private_key_enc") or "")
+        )
         await db.execute(
             """
             UPDATE hosts
             SET ssh_port = ?, ssh_username = ?, ssh_password_enc = ?, ssh_sudo_password_enc = ?,
+                ssh_auth_type = ?, ssh_private_key_enc = ?, ssh_host_key = ?,
                 nut_client_enabled = 1, virtual_ups_name = ?, nut_client_user = ?, updated_at = ?
             WHERE id = ?
             """,
@@ -457,6 +631,9 @@ async def deploy_host_nut_client(
                 payload.ssh_username.strip(),
                 pw_enc,
                 sudo_enc,
+                auth_type,
+                key_enc,
+                new_host_key,
                 virtual_ups,
                 payload.nut_username.strip(),
                 now,
@@ -467,10 +644,10 @@ async def deploy_host_nut_client(
         await db.execute(
             """
             UPDATE hosts
-            SET nut_client_enabled = 1, virtual_ups_name = ?, nut_client_user = ?, updated_at = ?
+            SET nut_client_enabled = 1, virtual_ups_name = ?, nut_client_user = ?, ssh_host_key = ?, updated_at = ?
             WHERE id = ?
             """,
-            (virtual_ups, payload.nut_username.strip(), now, host_id),
+            (virtual_ups, payload.nut_username.strip(), new_host_key, now, host_id),
         )
 
     nut_conf_txt, upsmon_conf_txt = build_remote_client_files(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
 import json
 import logging
 import socket
@@ -27,6 +28,7 @@ from app.services.selftest_scheduler import (
     resolve_control_credentials_with_source,
 )
 from app.services.ws_hub import WebSocketHub
+from app.wol.magic_packet import discover_lan_broadcasts, send_wol_packet
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,18 @@ def _normalize_http_url(raw_url: str) -> str:
         return ""
     if "://" not in url:
         url = f"http://{url}"
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError("URL must use http:// or https:// and include a valid hostname")
+    host = parsed.hostname.strip().lower()
+    if host in ("metadata", "metadata.google.internal"):
+        raise ValueError("URL cannot target cloud metadata endpoints")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_unspecified or ip.is_link_local or ip.is_multicast):
+        raise ValueError("URL cannot target unspecified, multicast, or link-local metadata IPs")
     return url.rstrip("/")
 
 
@@ -180,10 +194,11 @@ class RepeaterAgent:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(f"{norm_url}/api/repeaters/join", json=payload)
             if resp.status_code >= 400:
-                detail = resp.text
+                detail = f"HTTP {resp.status_code}"
                 try:
                     body = resp.json()
-                    detail = str(body.get("detail") or detail)
+                    if isinstance(body, dict) and body.get("detail"):
+                        detail = str(body["detail"])[:240]
                 except Exception:
                     pass
                 raise RuntimeError(f"Pairing rejected by Main WebNUT ({resp.status_code}): {detail}")
@@ -291,6 +306,23 @@ class RepeaterAgent:
         if action == "fetch_telemetry":
             snap = await self.poll_local_once()
             return {"snapshot": snap}
+
+        if action == "send_wol":
+            mac = str(params.get("mac_address") or "").strip()
+            subnet_brd = params.get("subnet_broadcast")
+            subnet_brd_str = str(subnet_brd).strip() if subnet_brd else None
+            targets = await asyncio.to_thread(send_wol_packet, mac, subnet_brd_str)
+            ifaces = [
+                f"{lip or 'any'} -> {brd}" for lip, brd in await asyncio.to_thread(discover_lan_broadcasts)
+            ]
+            await self.event_log.record(
+                "wol",
+                "info",
+                "repeater_wol_relayed",
+                f"Relayed WoL packet for {mac} via {', '.join(targets)}",
+                {"mac_address": mac, "targets": targets},
+            )
+            return {"targets": targets, "interfaces": ifaces}
 
         ups_name = str(params.get("ups_name") or "").strip()
         if not ups_name:

@@ -5,9 +5,14 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import inspect
 import logging
+import shlex
+from typing import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
+
+AuthVerifierFn = Callable[[str, str], Awaitable[bool] | bool]
 
 
 def _escape_nut(value: str) -> str:
@@ -29,6 +34,7 @@ class RepeaterSession:
     session_id: int
     client_ip: str
     username: str = ""
+    authenticated: bool = False
     logged_in_ups: str | None = None
     connected_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -36,9 +42,22 @@ class RepeaterSession:
 class NutRepeaterServer:
     """Async NUT TCP protocol server mirroring upstream UPSes and streaming per-host virtual UPSes."""
 
-    def __init__(self, bind_host: str = "0.0.0.0", port: int = 3493) -> None:
+    def __init__(
+        self,
+        bind_host: str = "0.0.0.0",
+        port: int = 3493,
+        *,
+        auth_verifier: AuthVerifierFn | None = None,
+        max_sessions: int = 128,
+        idle_timeout: float = 120.0,
+        max_line_bytes: int = 512,
+    ) -> None:
         self.bind_host = bind_host
         self.port = port
+        self._auth_verifier = auth_verifier
+        self.max_sessions = max(1, int(max_sessions))
+        self.idle_timeout = max(1.0, float(idle_timeout))
+        self.max_line_bytes = max(64, int(max_line_bytes))
         self._server: asyncio.AbstractServer | None = None
         self._running = False
         self._error: str | None = None
@@ -98,6 +117,7 @@ class NutRepeaterServer:
                 self._handle_client,
                 host=self.bind_host,
                 port=self.port,
+                limit=self.max_line_bytes * 4,
             )
             sock = self._server.sockets[0] if self._server.sockets else None
             if sock is not None:
@@ -153,31 +173,67 @@ class NutRepeaterServer:
                 entries.append((vname, f"WebNUT Virtual Stream for {v.host_name}"))
         return entries
 
+    async def _verify_password(self, username: str, password: str) -> bool:
+        if self._auth_verifier is None:
+            return True
+        if not username or not password:
+            return False
+        res = self._auth_verifier(username, password)
+        if inspect.isawaitable(res):
+            return bool(await res)
+        return bool(res)
+
     async def _handle_client(
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        def send_line(text: str) -> None:
+            writer.write(f"{text}\n".encode("utf-8"))
+
+        if len(self._sessions) >= self.max_sessions:
+            try:
+                send_line("ERR ACCESS-DENIED")
+                await writer.drain()
+            except Exception:
+                pass
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return
+
         peer = writer.get_extra_info("peername")
         client_ip = str(peer[0]) if isinstance(peer, tuple) and peer else "unknown"
         self._session_seq += 1
         sid = self._session_seq
-        session = RepeaterSession(session_id=sid, client_ip=client_ip)
+        session = RepeaterSession(
+            session_id=sid,
+            client_ip=client_ip,
+            authenticated=(self._auth_verifier is None),
+        )
         self._sessions[sid] = session
-
-        def send_line(text: str) -> None:
-            writer.write(f"{text}\n".encode("utf-8"))
 
         try:
             while True:
-                raw = await reader.readline()
+                raw = await asyncio.wait_for(reader.readline(), timeout=self.idle_timeout)
                 if not raw:
+                    break
+                if len(raw) > self.max_line_bytes:
+                    send_line("ERR INVALID-ARGUMENT")
+                    await writer.drain()
                     break
                 line = raw.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
 
-                parts = line.split()
+                try:
+                    parts = shlex.split(line)
+                except ValueError:
+                    parts = line.split()
+                if not parts:
+                    continue
                 cmd = parts[0].upper()
 
                 if cmd == "VER":
@@ -188,12 +244,21 @@ class NutRepeaterServer:
                     send_line("ERR FEATURE-NOT-CONFIGURED")
                 elif cmd == "USERNAME" and len(parts) >= 2:
                     session.username = parts[1]
+                    if self._auth_verifier is not None:
+                        session.authenticated = False
                     send_line("OK")
                 elif cmd == "PASSWORD" and len(parts) >= 2:
-                    send_line("OK")
+                    if await self._verify_password(session.username, parts[1]):
+                        session.authenticated = True
+                        send_line("OK")
+                    else:
+                        session.authenticated = False
+                        send_line("ERR ACCESS-DENIED")
                 elif cmd == "LOGIN" and len(parts) >= 2:
                     ups_name = parts[1]
-                    if self._resolve_ups(ups_name) is None and ups_name not in self._virtual_hosts:
+                    if self._auth_verifier is not None and not session.authenticated:
+                        send_line("ERR ACCESS-DENIED")
+                    elif self._resolve_ups(ups_name) is None and ups_name not in self._virtual_hosts:
                         send_line("ERR UNKNOWN-UPS")
                     else:
                         session.logged_in_ups = ups_name
@@ -241,14 +306,17 @@ class NutRepeaterServer:
                                 send_line(f'VAR {ups_name} {k} "{_escape_nut(str(v))}"')
                             send_line(f"END LIST VAR {ups_name}")
                     elif sub == "CLIENT" and len(parts) >= 3:
-                        ups_name = parts[2]
-                        send_line(f"BEGIN LIST CLIENT {ups_name}")
-                        seen_ips: set[str] = set()
-                        for s in self._sessions.values():
-                            if s.logged_in_ups == ups_name and s.client_ip not in seen_ips:
-                                seen_ips.add(s.client_ip)
-                                send_line(f"CLIENT {ups_name} {s.client_ip}")
-                        send_line(f"END LIST CLIENT {ups_name}")
+                        if self._auth_verifier is not None and not session.authenticated:
+                            send_line("ERR ACCESS-DENIED")
+                        else:
+                            ups_name = parts[2]
+                            send_line(f"BEGIN LIST CLIENT {ups_name}")
+                            seen_ips: set[str] = set()
+                            for s in self._sessions.values():
+                                if s.logged_in_ups == ups_name and s.client_ip not in seen_ips:
+                                    seen_ips.add(s.client_ip)
+                                    send_line(f"CLIENT {ups_name} {s.client_ip}")
+                            send_line(f"END LIST CLIENT {ups_name}")
                     elif sub in ("CMD", "RW", "ENUM", "RANGE") and len(parts) >= 3:
                         ups_name = parts[2]
                         send_line(f"BEGIN LIST {sub} {ups_name}")

@@ -1,154 +1,207 @@
-# WebNUT — UPS & Power Orchestrator (v2.0.0)
+<div align="center">
 
-A self-hosted, Docker Compose-first power orchestration platform uniting **USB / Serial / SNMP / External NUT UPS setup**, a **Built-in Smart NUT Repeater**, **One-Button SSH/SFTP remote client deployment**, **per-host shutdown & staged Wake-on-LAN (WoL) recovery thresholds**, **UPS disconnection grace policies**, and **Pushover alerts**—all managed through a single dark-mode Web UI with zero CLI editing required.
+<img src="frontend/public/favicon.svg" alt="WebNUT Logo" width="76" height="76" />
+
+# WebNUT — UPS & Power Orchestrator
+
+**A self-hosted, Docker-first UPS manager, Smart NUT Repeater, outage orchestrator, and Wake-on-LAN recovery suite.**
+
+[![Version](https://img.shields.io/badge/version-v3.0.0-6366f1?style=for-the-badge)](VERSION)
+[![Docker](https://img.shields.io/badge/Docker-Compose%20v2-2496ED?style=for-the-badge&logo=docker&logoColor=white)](docker-compose.yml)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/app/main.py)
+[![React](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/package.json)
+[![HACS](https://img.shields.io/badge/Home%20Assistant-HACS-41BDF5?style=for-the-badge&logo=homeassistant&logoColor=white)](hacs.json)
+
+[Quickstart](#-quickstart) • [Staged NUT Migration](#-migrating-from-native-nut) • [Features](#-key-features) • [Architecture](#-architecture) • [Configuration](#-environment--volumes) • [Troubleshooting](#-troubleshooting--prerequisites)
+
+</div>
 
 ---
 
-## Quickstart
+## ✨ Key Features
 
-### Option A: One-Line Interactive Installer (Recommended)
+| Area | What WebNUT Gives You |
+|---|---|
+| **Unified UPS Setup & Control** | Configure **USB**, **USB-Serial**, **SNMP** (`v1`/`v2c`/`v3` + subnet scan), or **External NUT** upstream servers from one UI, plus instant UPS commands and a **Self-Test Scheduler** (automatically hidden on UPS hardware without test commands). |
+| **Smart NUT Repeater (`3493`)** | Exposes mirrored upstream UPSes and per-host virtual UPS streams (`host@webnut-ip`) so Proxmox, NAS, Linux, and Windows clients obey UI-managed shutdown thresholds and disconnect grace policies without manual file editing. |
+| **Two-Phase Native NUT Migration** | Installer auto-detects host `/etc/nut` installs, imports & backs up configs, boots safely with `WEBNUT_NUT_ACTIVE=false` (showing a persistent red banner + pre-cutover config lint & diff viewer), and switches over cleanly with `--complete-migration`. |
+| **Migration Active IP Checker** | Opt-in, **manual-only** LAN subnet scanner enabled during Migration Mode (`WEBNUT_IP_CHECKER_ENABLED=true`) that sweeps an IPv4 CIDR, resolves hostnames, replaces prior scan results in SQLite, and lets you add discovered hosts with one click (+ automatic ARP MAC lookup). |
+| **Hosts, Clients & Staged WoL** | Manage hosts with **One-Button SSH/SFTP Client Deployment** (password or Ed25519/custom SSH key auth), **Cross-VLAN WoL Relay via Repeater Nodes** + live **WoL Diagnostics**, battery `%` recovery thresholds, and **Always-on-OB vs Shutdown-Only** outage recovery modes. |
+| **Full-Flow Outage Drills** | Run on-demand or scheduled **Dry-Run** and **Live** outage/recovery drills with step-by-step reports and `[TEST]`-tagged notifications. |
+| **Distributed Repeater Nodes** | Pair remote Linux/Raspberry Pi repeater containers (`docker-compose.repeater.yml`) to monitor USB/Serial UPSes or relay Wake-on-LAN broadcasts on separate hosts or VLANs over WebSocket. |
+| **Integrations, Alerts & Security** | Built-in **Home Assistant** (`custom_components/webnut`), **Homepage**, **Prometheus** `/metrics` + **Grafana** dashboard export, multi-provider alerts (**Pushover, Discord, Slack, ntfy, Generic Webhook**), and optional **Web UI Login Protection**. |
 
-Run on your Linux Docker host—this clones WEBNUT, walks interactively through `.env` creation (`TZ`, `WEB_PORT`, `NUT_PORT`), pauses so you can plug in your USB or USB-Serial UPS adapter, configures Docker passthrough in `docker-compose.override.yml`, and builds/starts the stack:
+---
+
+## 🚀 Quickstart
+
+### Option 1: One-Line Interactive Installer (Recommended)
+
+Run on your Linux Docker host (`git`, `docker`, and `docker compose` v2 required):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PiexlPuck/WEBNUT/main/scripts/install.sh | bash
 ```
 
-### Option B: Manual Docker Compose Setup
+The installer:
+1. Checks for an existing native NUT install (`/etc/nut/*`, systemd units, `apt`/`dnf` packages) and offers **Staged Migration Mode** if found.
+2. Walks through `.env` (`TZ`, `WEB_PORT`, `NUT_PORT`, plus optional migration-mode Active IP Checker opt-in).
+3. Offers the USB / USB-Serial passthrough wizard (`docker-compose.override.yml` + optional `udev` symlinks).
+4. Builds, starts, and health-checks WEBNUT, then launches the in-app **Startup Setup Wizard** on first visit.
 
-1. Copy `.env.example` to `.env` and adjust `TZ`, `WEB_PORT` (default `8765`), and `NUT_PORT` (default `3493`) if needed:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-2. Start the unified container:
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-3. Open `http://<host-ip>:8765` in your browser.
-   - On first startup, `/etc/nut` (`./data/nut`) is automatically seeded with valid default NUT configs (`nut.conf`, `ups.conf`, `upsd.conf`, `upsd.users`, `upsmon.conf`), random credentials, and `nut:nut` `0640` permissions.
-   - Go to **NUT Config → Scan Hardware (USB & Serial)** to auto-detect USB UPSes, passed-through USB-Serial ports, and all `lsusb` devices in one place.
-
----
-
-## Adding a USB or USB-Serial UPS Later
-
-If you add a new USB-Serial UPS adapter after initial installation, run the standalone passthrough wizard on your Docker host:
+### Option 2: Manual Docker Compose
 
 ```bash
-./scripts/add-usb-serial.sh
+cp .env.example .env
+docker compose up -d --build
 ```
 
-It snapshots your current devices, prompts you to plug in the adapter, creates an optional persistent `udev` symlink (`/dev/webnut-ups-<alias>`), adds the passthrough mapping to `docker-compose.override.yml`, and recreates the container so the new port immediately appears under **NUT Config → Scan Hardware (USB & Serial)**.
+Open **`http://<host-ip>:8765`** in your browser. On first boot, `./data/nut` is seeded with default NUT configs and `nut:nut` (`0640`) permissions.
 
----
+### Updating WEBNUT
 
-## Updating WEBNUT
-
-WEBNUT automatically checks GitHub for newer releases and can send a one-time Pushover alert when an update becomes available. The one-line installer also handles in-place updates (preserving `.env`, `docker-compose.override.yml`, and `./data/*`):
+In-place updates preserve `.env`, `docker-compose.override.yml`, `./data/app/app.db`, and `./data/nut/*`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PiexlPuck/WEBNUT/main/scripts/install.sh | bash -s -- --update
 ```
 
-Or run manually from your WEBNUT directory:
+Or from an existing clone:
 
 ```bash
-git pull && docker compose up -d --build
+cd WEBNUT && ./scripts/install.sh --update
 ```
 
 ---
 
-## What's New in v2.0.0
+## 🔄 Migrating from Native NUT
 
-- **Built-in Smart NUT Repeater (`0.0.0.0:3493`)**: Every remote client (`upsmon` / Proxmox / NAS / TrueNAS) points at WebNUT—whether your UPS is attached via local USB, Serial, SNMP, or an existing external NUT server. WebNUT exposes mirrored UPS streams plus per-host virtual UPS streams (e.g. `proxmox_1@<webnut-ip>`) so per-host shutdown battery `%`, on-battery delay, and disconnect grace policies apply live from the Web UI without editing client files.
-- **One-Button SSH/SFTP Client Setup**: Enter the target host IP, SSH username/password (with optional encrypted storage in SQLite via Fernet), and click **Deploy Client via SSH**. WebNUT installs `nut-client`, uploads `nut.conf` and `upsmon.conf` pointing at WebNUT's Repeater, sets permissions, and enables `nut-monitor`.
-- **Per-Host Shutdown & Staged Battery WoL Recovery**: Set per-host wake battery `%` (e.g. wake `Proxmox 1` at `10% OL` and `Proxmox 2` at `50% OL`), per-host shutdown battery `%`, on-battery delay, and optional SSH shutdown fallback (`nut_stream`, `ssh`, `both`, or `disabled`).
-- **UPS Disconnection Grace Policy**: Choose globally (and override per host) whether to keep services running indefinitely on UPS comms loss (`keep_running`) or trigger shutdown after a configurable grace window (`shutdown_after_grace`, e.g. `10 minutes` / `600s`).
-- **One-Page UPS Setup + SNMP Support**: Unified setup for USB, USB-Serial, SNMP (`v1`/`v2c`/`v3`, `nut-scanner -S` subnet discovery, MIB selection), and External NUT Server, with the raw 5-file editor cleanly tucked into a collapsible Advanced drawer.
-- **Clearer UI & Branding**: Refreshed **WebNUT — UPS & Power Orchestrator** branding, custom battery-bolt SVG favicon, and intuitive sidebar navigation (`Overview`, `UPS Setup`, `Managed Hosts`, `Client Setup`, `Alerts`, `Activity Log`).
+If your Raspberry Pi or Linux server already runs `nut-server` / `nut-client`, starting WEBNUT normally would collide on USB ownership and port `3493`. Use the built-in two-phase migration:
 
----
-
-## Joining an Existing NUT Server (Smart Repeater Mode)
-
-Already running `upsd` on a Synology, QNAP, Raspberry Pi, or another host? Open **UPS Setup → External NUT Repeater**, enter the upstream server IP/hostname and port (`3493`), click **Test Connection**, and click **Save & Connect**. WebNUT stops its local internal `upsd` (`127.0.0.1:3494`) and repeats all telemetry through WebNUT's **Smart NUT Repeater** on port `3493`—giving your LAN clients unified monitoring, per-host shutdown streaming, staged WoL recovery, and disconnect grace control.
-
----
-
-## Architecture
-
-Everything runs inside a single container managed by `supervisord` (`network_mode: host`):
-
-- **`webnut` (FastAPI + Uvicorn + Compiled React UI)** on `WEB_PORT` (`8765`):
-  - Serves the REST API (`/api/*`), live WebSocket (`/ws/live`), custom SVG favicon (`/favicon.svg`), and static frontend bundle.
-  - Runs the **Smart NUT Repeater (`0.0.0.0:NUT_PORT`, default `3493`)** exposing mirrored upstream UPSes and per-host virtual UPS streams (`host_name@webnut`).
-  - Connects to either local `upsd` (`127.0.0.1:WEBNUT_INTERNAL_NUT_PORT`, default `3494`) or an external upstream NUT server.
-  - Atomically writes `/etc/nut/*` with timestamped backups (`.backups/`) and automatically rolls back if `upsdrvctl` / `upsd` / `upsmon` fails to start.
-  - Persists managed hosts, encrypted SSH credentials (Fernet key at `/app/data/.secret.key`), pre-outage snapshots, recovery state, Pushover config, and audit logs in `/app/data/app.db` (SQLite).
-- **`upsd` & UPS Drivers (`upsdrvctl` / `snmp-ups`)**: Started and reloaded safely via `supervisorctl` / `upsdrvctl` without mounting `/var/run/docker.sock`.
-- **`upsmon`**: Local monitor running inside the container against configured `upsmon.conf`.
+1. **Phase 1 — Stage & Configure (Host NUT stays online):**
+   - Run `install.sh` and choose **`[M] Staged Migration Mode`**.
+   - Your existing `/etc/nut/{nut.conf,ups.conf,upsd.conf,upsd.users,upsmon.conf}` are copied into `./data/nut/` (with an untouched backup in `./data/nut/.host_nut_backup/<timestamp>/`).
+   - `.env` sets `WEBNUT_NUT_ACTIVE=false` (and optionally `WEBNUT_IP_CHECKER_ENABLED=true` if you want the manual **Active IP Checker** while migrating).
+   - WEBNUT starts **without** claiming USB devices or binding port `3493`, displaying a persistent **red Migration Mode banner** in the Web UI and a **Pre-Cutover Config Check & Diff** tool in **UPS Setup**.
+2. **Phase 2 — Cutover (Remove host NUT & activate WEBNUT):**
+   - Once you have configured Managed Hosts, alerts, recovery rules, and reviewed NUT configs in the UI, run:
+     ```bash
+     cd /path/to/WEBNUT && ./scripts/install.sh --complete-migration
+     ```
+   - This stops/disables host NUT services, removes native NUT packages, disables the migration-only IP Checker, sets `WEBNUT_NUT_ACTIVE=true`, recreates the container, and clears the red banner.
 
 ---
 
-## Environment Variables & Volumes
+## 🔌 USB & Remote Repeater Setup
 
-| Variable | Default | Description |
+### Adding a USB or USB-Serial Adapter Later
+
+```bash
+cd /path/to/WEBNUT && ./scripts/add-usb-serial.sh
+```
+
+Snapshots current devices, detects newly plugged adapters, optionally creates a persistent `/dev/webnut-ups-<alias>` `udev` symlink, writes `docker-compose.override.yml`, and recreates the container.
+
+### Deploying a Distributed Repeater Node
+
+Use [`docker-compose.repeater.yml`](docker-compose.repeater.yml) on a secondary host attached to another UPS (or sitting on another VLAN for **WoL relaying**), then pair it using a join token generated under **UPS Setup & Control → Repeaters**:
+
+```bash
+docker compose -f docker-compose.repeater.yml up -d --build
+```
+
+---
+
+## 🏗 Architecture
+
+```mermaid
+flowchart LR
+    UPS["USB / Serial / SNMP / External UPS"] --> Drivers["upsdrvctl / snmp-ups"]
+    Drivers --> InternalUpsd["Internal upsd (127.0.0.1:3494)"]
+    RemoteRep["Remote Repeater Nodes"] <-->|"WebSocket Tunnel + WoL RPC"| Backend
+    InternalUpsd <--> Backend["WebNUT FastAPI + React UI (:8765)"]
+    Backend <--> SQLite["SQLite (/app/data/app.db)"]
+    Backend --> Repeater["Smart NUT Repeater (0.0.0.0:3493)"]
+    Repeater --> Clients["LAN Clients (Proxmox / NAS / Linux / Windows)"]
+    Backend -->|"WoL / SSH Keys / Alerts / Metrics"| LAN["Managed Hosts & Integrations"]
+```
+
+- Single container managed by `supervisord` (`network_mode: host` for Layer-2 WoL broadcasts and ARP inspection).
+- Atomic config writes to `/etc/nut/*` with automatic `.backups/` snapshots and rollback if daemon reloads fail.
+- Fernet-encrypted SSH passwords/keys (`id_ed25519` instance key at `/app/data/id_ed25519`), scrypt-hashed optional Web UI login, and audit logs persisted in `/app/data/app.db`.
+
+---
+
+## ⚙ Environment & Volumes
+
+### Main Instance (`docker-compose.yml`)
+
+| Variable | Default | Purpose |
 |---|---|---|
 | `TZ` | `UTC` | Container timezone |
-| `WEB_PORT` | `8765` | Web UI & API port |
-| `NUT_PORT` | `3493` | Public WebNUT Smart Repeater listen port for LAN clients |
-| `WEBNUT_INTERNAL_NUT_PORT` | `3494` | Internal local `upsd` listen port (loopback only) |
+| `WEB_PORT` | `8765` | Web UI & REST/WebSocket API port |
+| `NUT_PORT` | `3493` | Public Smart NUT Repeater port for LAN clients |
+| `WEBNUT_NUT_ACTIVE` | `true` | Set `false` during staged native NUT migration (skips local NUT daemons & port `3493`) |
+| `WEBNUT_IP_CHECKER_ENABLED` | `false` | Enables manual-only Active IP Checker **only when** `WEBNUT_NUT_ACTIVE=false` |
+| `WEBNUT_INTERNAL_NUT_PORT` | `3494` | Loopback port for internal `upsd` |
 
 | Host Path | Container Path | Purpose |
 |---|---|---|
-| `./data/nut` | `/etc/nut` | Persistent NUT configuration & `.backups/` |
-| `./data/app` | `/app/data` | Persistent SQLite database (`app.db`) |
+| `./data/nut` | `/etc/nut` | NUT config files, `.backups/`, and `.host_nut_backup/` |
+| `./data/app` | `/app/data` | SQLite database (`app.db`), `.secret.key`, and instance SSH keys (`id_ed25519*`) |
+
+### Repeater Node (`docker-compose.repeater.yml`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `WEBNUT_ROLE` | `repeater` | Runs container in Remote Repeater mode |
+| `WEBNUT_MAIN_URL` | `""` | Optional main WebNUT URL for zero-touch pairing |
+| `WEBNUT_JOIN_TOKEN` | `""` | One-time join token created on the main WebNUT instance |
+| `WEBNUT_NODE_NAME` | `""` | Display name for the repeater node |
+| `WEBNUT_REPEATER_PUBLIC_URL` | `""` | Optional reachable URL advertised for this repeater |
 
 ---
 
-## USB UPS Troubleshooting
+## 🛠 Troubleshooting & Prerequisites
 
-1. **Device Not Found (`nut-scanner -U` returns 0 devices):**
-   - Confirm the host kernel sees the UPS with `lsusb`.
-   - Ensure `/dev/bus/usb:/dev/bus/usb` is mapped in `docker-compose.yml`.
-   - If you unplug/replug the USB cable while the container is running, the USB bus device node changes; either restart the container (`docker compose restart`) or uncomment `privileged: true` in `docker-compose.yml`.
-2. **USB Permission / `usbhid-ups` Claim Errors:**
-   - Ensure no competing NUT instance (`nut-server` / `upsdrvctl`) is already running directly on the Docker host OS and claiming the USB HID interface.
-   - Stop host-level NUT services (`sudo systemctl stop nut-server nut-client nut-driver.target`) if migrating to WEBNUT.
-3. **Host OS Re-enumeration / `udev`:**
-   - Some UPS units disconnect briefly when switching states; `ups.conf` defaults to `maxretry = 3`. Adding `pollinterval = 10` or matching `serial` / `vendorid` / `productid` helps when multiple UPS units are attached.
+<details>
+<summary><strong>USB UPS Passthrough Troubleshooting</strong></summary>
 
----
+1. **Device not found in Scan Hardware:**
+   - Run `lsusb` on the host to verify kernel detection.
+   - Ensure `/dev/bus/usb:/dev/bus/usb` is mapped in [`docker-compose.yml`](docker-compose.yml).
+   - Unplugging/replugging a USB UPS changes its bus node; run `docker compose restart` (or uncomment `privileged: true` in `docker-compose.yml` for hot-plugging).
+2. **USB claim / busy errors (`usbhid-ups`):**
+   - Stop any native host NUT services (`sudo systemctl stop nut-server nut-client nut-driver.target`) unless intentionally running WebNUT in Staged Migration Mode (`WEBNUT_NUT_ACTIVE=false`).
+3. **Intermittent disconnects:**
+   - Add `pollinterval = 10` or match `vendorid` / `productid` / `serial` in `ups.conf` (`maxretry = 3` is set by default).
 
-## BIOS / NIC Wake-on-LAN Prerequisites
+</details>
 
-For WEBNUT to reliably wake managed servers after utility power returns:
+<details>
+<summary><strong>BIOS / NIC Wake-on-LAN Prerequisites</strong></summary>
 
-1. **BIOS / UEFI Settings:**
-   - Enable **Wake-on-LAN (WoL)** / **Power On By PCI-E** / **Resume by LAN**.
-   - Disable **ErP / EuP Ready** (ErP cuts standby power to the NIC during S5 shutdown, preventing WoL).
-   - Optionally set **Restore on AC Power Loss** to **Power Off** (or **Last State**), allowing WEBNUT's battery threshold, stability hold, and staggered boot priority to orchestrate startup safely instead of tripping the UPS with simultaneous inrush current.
-2. **OS & NIC Settings:**
-   - **Linux:** Verify WoL is enabled (`ethtool eth0` should show `Wake-on: g`). Persist with `ethtool -s eth0 wol g` via NetworkManager, `systemd-networkd`, or `/etc/network/interfaces`.
-   - **Windows:** Enable *Wake on Magic Packet* in Device Manager → Network Adapter → Advanced, and enable *Allow this device to wake the computer* under Power Management. Disable *Fast Startup* if S5 WoL behaves inconsistently.
-3. **Network Requirements:**
-   - `network_mode: host` is required so UDP port 9 magic packets (`255.255.255.255` or subnet-directed broadcast) and Layer 2 ARP inspection (`/proc/net/arp` / `ip neigh`) operate directly on the host LAN.
-   - If hosts reside on a different VLAN/subnet, enter the host's **Subnet Broadcast** address (e.g. `192.168.20.255`) and ensure your router allows directed broadcasts.
+1. **BIOS / UEFI:**
+   - Enable **Wake-on-LAN** / **Power On By PCI-E** / **Resume by LAN**.
+   - Disable **ErP / EuP Ready** so standby power remains on the NIC in S5 shutdown.
+   - Set **Restore on AC Power Loss** to **Power Off** (or **Last State**) so WebNUT controls staggered startup by battery `%`.
+2. **OS NIC Settings:**
+   - **Linux:** Confirm `ethtool <physical-nic>` reports `Wake-on: g` (on Proxmox, apply to the physical NIC such as `eno1`/`enpXs0`, not `vmbr0`, and persist via `post-up /sbin/ethtool -s <nic> wol g`).
+   - **Windows:** Enable *Wake on Magic Packet* and *Allow this device to wake the computer* in Device Manager; disable *Fast Startup* if S5 WoL is unreliable.
+3. **VLANs / Subnets:**
+   - Wake-on-LAN is Layer-2 broadcast (`network_mode: host` required). If WebNUT and a target host sit on different VLANs, assign a paired Repeater node on that VLAN as the host's **WoL Relay Route** and verify with **WoL Diag** (or configure a static ARP + directed broadcast rule on your router).
 
----
+</details>
 
-## Development & Testing
+<details>
+<summary><strong>Development & Automated Tests</strong></summary>
 
 ```bash
-# Backend unit & integration tests
+# Backend unit & API tests
 cd backend
 python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt   # or .venv/bin/pip on Linux/macOS
-.venv/Scripts/pytest tests -v
+.venv/Scripts/pip install -r requirements.txt   # Linux/macOS: .venv/bin/pip
+.venv/Scripts/python -m pytest -v              # Linux/macOS: .venv/bin/pytest -v
 
 # Frontend typecheck & production build
 cd frontend
@@ -156,3 +209,5 @@ npm install
 npx tsc --noEmit
 npm run build
 ```
+
+</details>

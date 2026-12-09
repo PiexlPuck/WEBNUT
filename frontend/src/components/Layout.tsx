@@ -13,6 +13,8 @@ import {
   FolderArchive,
   LayoutGrid,
   Link2,
+  Lock,
+  LogOut,
   Power,
   Radio,
   RefreshCw,
@@ -27,8 +29,10 @@ import {
 } from "lucide-react";
 import { Modal } from "./Modal";
 import { copyToClipboard } from "../utils/clipboard";
+import { safeHttpUrl } from "../utils/url";
 import type {
   AppVersionStatus,
+  AuthStatus,
   NutServiceStatus,
   OrchestratorState,
   RepeaterLinkStatus,
@@ -58,6 +62,14 @@ interface LayoutProps {
   hostCount?: number;
   onRenameInstance?: (name: string) => Promise<void>;
   onOpenWizard?: () => void;
+  authStatus?: AuthStatus | null;
+  onUpdateAuthConfig?: (payload: {
+    enabled: boolean;
+    username: string;
+    password?: string;
+    current_password?: string;
+  }) => Promise<void>;
+  onLogout?: () => Promise<void>;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   wsConnected: boolean;
@@ -165,6 +177,9 @@ export function Layout({
   hostCount = 0,
   onRenameInstance,
   onOpenWizard,
+  authStatus,
+  onUpdateAuthConfig,
+  onLogout,
   activeTab,
   onSelectTab,
   wsConnected,
@@ -200,6 +215,42 @@ export function Layout({
   const [renameModalOpen, setRenameModalOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(instanceName);
   const [renaming, setRenaming] = useState(false);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [secEnabled, setSecEnabled] = useState(false);
+  const [secUsername, setSecUsername] = useState("admin");
+  const [secPassword, setSecPassword] = useState("");
+  const [secCurrentPassword, setSecCurrentPassword] = useState("");
+  const [secError, setSecError] = useState<string | null>(null);
+  const [savingSec, setSavingSec] = useState(false);
+
+  const handleOpenSecurity = () => {
+    setSecEnabled(Boolean(authStatus?.enabled));
+    setSecUsername(authStatus?.username || "admin");
+    setSecPassword("");
+    setSecCurrentPassword("");
+    setSecError(null);
+    setSecurityModalOpen(true);
+  };
+
+  const handleSaveSecurity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateAuthConfig) return;
+    setSavingSec(true);
+    setSecError(null);
+    try {
+      await onUpdateAuthConfig({
+        enabled: secEnabled,
+        username: secUsername.trim() || "admin",
+        password: secPassword,
+        current_password: secCurrentPassword,
+      });
+      setSecurityModalOpen(false);
+    } catch (err) {
+      setSecError(err instanceof Error ? err.message : "Failed to save security settings");
+    } finally {
+      setSavingSec(false);
+    }
+  };
 
   const handleOpenRename = () => {
     setRenameDraft(instanceName || "WebNUT");
@@ -302,7 +353,7 @@ export function Layout({
               className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-              <span>v{versionStatus?.current_version ?? "2.8.1"}</span>
+              <span>v{versionStatus?.current_version ?? "3.0.0"}</span>
             </button>
             <span
               title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
@@ -414,7 +465,7 @@ export function Layout({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-400 font-mono">
-                  v{versionStatus?.current_version ?? "2.8.1"}
+                  v{versionStatus?.current_version ?? "3.0.0"}
                 </span>
                 {versionStatus?.update_available && (
                   <span
@@ -468,6 +519,37 @@ export function Layout({
                 <Compass className="h-3.5 w-3.5 text-indigo-400" />
                 Setup Wizard
               </button>
+            )}
+            {onUpdateAuthConfig && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleOpenSecurity}
+                  title={
+                    authStatus?.enabled
+                      ? "Web UI login protection is enabled"
+                      : "Web UI authentication is off — click to set a password"
+                  }
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium ${
+                    authStatus?.enabled
+                      ? "bg-surface-800 hover:bg-surface-700 border-slate-700/80 text-slate-300"
+                      : "bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/40 text-amber-300"
+                  }`}
+                >
+                  <Lock className={`h-3.5 w-3.5 ${authStatus?.enabled ? "text-emerald-400" : "text-amber-400"}`} />
+                  {authStatus?.enabled ? "Login On" : "Web Auth Off"}
+                </button>
+                {authStatus?.enabled && onLogout && (
+                  <button
+                    type="button"
+                    onClick={() => void onLogout()}
+                    title="Sign out"
+                    className="inline-flex items-center justify-center px-2 py-1.5 rounded-lg bg-surface-800 hover:bg-rose-500/20 border border-slate-700/80 text-[11px] text-slate-300 hover:text-rose-300"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -554,11 +636,11 @@ export function Layout({
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {versionStatus.release_url && (
+              {safeHttpUrl(versionStatus.release_url) && (
                 <a
-                  href={versionStatus.release_url}
+                  href={safeHttpUrl(versionStatus.release_url)!}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
                 >
                   View on GitHub
@@ -638,6 +720,85 @@ export function Layout({
               className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white disabled:opacity-50"
             >
               {renaming ? "Saving..." : "Save Name"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={securityModalOpen}
+        title="Web UI Authentication"
+        onClose={() => !savingSec && setSecurityModalOpen(false)}
+        maxWidth="max-w-sm"
+      >
+        <form onSubmit={(e) => void handleSaveSecurity(e)} className="space-y-4">
+          <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={secEnabled}
+              onChange={(e) => setSecEnabled(e.target.checked)}
+              className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+            />
+            Require username &amp; password to access WebNUT UI
+          </label>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">Username</label>
+            <input
+              required
+              maxLength={64}
+              value={secUsername}
+              onChange={(e) => setSecUsername(e.target.value)}
+              className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+            />
+          </div>
+          {authStatus?.enabled && (
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Current Password *
+              </label>
+              <input
+                required
+                type="password"
+                value={secCurrentPassword}
+                onChange={(e) => setSecCurrentPassword(e.target.value)}
+                placeholder="Confirm your current password"
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+              />
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              {authStatus?.enabled ? "New Password" : "Password"}{" "}
+              {authStatus?.password_configured ? "(leave blank to keep existing)" : ""}
+            </label>
+            <input
+              type="password"
+              value={secPassword}
+              onChange={(e) => setSecPassword(e.target.value)}
+              placeholder={authStatus?.password_configured ? "••••••••" : "Enter password"}
+              className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+            />
+          </div>
+          {secError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {secError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setSecurityModalOpen(false)}
+              disabled={savingSec}
+              className="px-3.5 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 text-xs font-medium text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingSec}
+              className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white disabled:opacity-50"
+            >
+              {savingSec ? "Saving..." : "Save Security"}
             </button>
           </div>
         </form>

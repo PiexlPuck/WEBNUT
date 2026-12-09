@@ -5,8 +5,9 @@ services:
     restart: unless-stopped
     network_mode: host
     cap_add:
-      - NET_ADMIN
       - NET_RAW
+    security_opt:
+      - no-new-privileges:true
     devices:
       - /dev/bus/usb:/dev/bus/usb
     # Uncomment privileged mode if hot-plugging USB UPS devices without container restart

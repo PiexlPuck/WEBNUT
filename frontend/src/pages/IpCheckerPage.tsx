@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Loader2, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { DiscoveredIpEntry, IpCheckerStatus } from "../types";
 
-export function IpCheckerPage() {
+interface IpCheckerPageProps {
+  onAddAsHost?: (draft: { name: string; ip_or_host: string }) => void;
+}
+
+export function IpCheckerPage({ onAddAsHost }: IpCheckerPageProps) {
   const [status, setStatus] = useState<IpCheckerStatus | null>(null);
   const [entries, setEntries] = useState<DiscoveredIpEntry[]>([]);
   const [subnet, setSubnet] = useState("");
@@ -241,7 +245,23 @@ export function IpCheckerPage() {
                     <td className="px-4 py-2.5 text-slate-400">
                       {new Date(item.last_seen_at).toLocaleString()}
                     </td>
-                    <td className="px-4 py-2.5 text-right">
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                      {onAddAsHost && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onAddAsHost({
+                              name: item.hostname ? item.hostname.split(".")[0] : item.ip_address,
+                              ip_or_host: item.ip_address,
+                            })
+                          }
+                          title="Add to Managed Hosts"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/30 text-[11px] font-medium text-indigo-200"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Add Host
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handleDeleteEntry(item.id)}

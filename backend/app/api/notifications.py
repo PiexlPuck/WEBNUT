@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Request
 
 from app.models.schemas import (
@@ -11,6 +13,8 @@ from app.models.schemas import (
     NotificationTestRequest,
     PushoverConfigRequest,
     PushoverConfigView,
+    WebhookProviderConfigRequest,
+    WebhookProviderConfigView,
 )
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -27,6 +31,20 @@ async def update_pushover_settings(
     request: Request,
 ) -> PushoverConfigView:
     return await request.app.state.dispatcher.update_pushover_config(payload)
+
+
+@router.put("/providers/{provider_type}", response_model=WebhookProviderConfigView)
+async def update_webhook_provider_settings(
+    provider_type: Literal["discord", "slack", "ntfy", "webhook"],
+    payload: WebhookProviderConfigRequest,
+    request: Request,
+) -> WebhookProviderConfigView:
+    try:
+        return await request.app.state.dispatcher.update_webhook_provider_config(
+            provider_type, payload
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.put("/rules", response_model=list[NotificationRuleItem])
@@ -49,7 +67,7 @@ async def send_test_notification(
     )
     if not res.success:
         raise HTTPException(status_code=400, detail=res.error or "Test notification failed")
-    provider_enabled, _ = await dispatcher._get_pushover_row()
+    provider_enabled, _ = await dispatcher._get_provider_row(payload.provider_type)
     instance_name = await dispatcher._get_instance_name()
     return {
         "success": True,

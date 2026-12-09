@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+import hmac
 from pathlib import Path
+import re
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.auth import router as auth_router
 from app.api.control import router as control_router
 from app.api.drills import router as drills_router
 from app.api.events import router as events_router
@@ -29,6 +33,7 @@ from app.nut.manager import NutConfigManager
 from app.nut.parser import parse_nut_conf, parse_ups_conf, parse_upsd_conf, parse_upsmon_conf
 from app.nut.repeater import NutRepeaterServer
 from app.nut.supervisor import NutSupervisor
+from app.services.auth import SESSION_COOKIE_NAME, AuthService
 from app.services.crypto import SecretBox
 from app.services.drill_scheduler import FlowDrillScheduler
 from app.services.event_log import EventLogService
@@ -36,6 +41,7 @@ from app.services.ip_checker import ActiveIpCheckerService
 from app.services.repeater_agent import RepeaterAgent
 from app.services.repeater_hub import RepeaterHub
 from app.services.selftest_scheduler import SelfTestScheduler
+from app.services.ssh_keys import SshKeyStore
 from app.services.version_checker import VersionChecker, read_local_version
 from app.services.ws_hub import WebSocketHub
 from app.wol.monitor import HostMonitor
@@ -87,6 +93,7 @@ async def lifespan(app: FastAPI):
     ws_hub = WebSocketHub()
     event_log = EventLogService(db, ws_hub=ws_hub)
     secret_box = SecretBox(settings.webnut_data_dir)
+    ssh_key_store = SshKeyStore(settings.webnut_data_dir, secret_box=secret_box)
     supervisor = NutSupervisor(settings.webnut_supervisor_conf, nut_dir=settings.webnut_nut_dir)
     nut_manager = NutConfigManager(
         settings.webnut_nut_dir,
@@ -110,7 +117,11 @@ async def lifespan(app: FastAPI):
                 nut_port = int(upsd_cfg.listens[0].port)
 
     nut_client = NutTcpClient(host=nut_host, port=nut_port)
-    dispatcher = NotificationDispatcher(db, event_log)
+    auth_service = AuthService(db, secret_box=secret_box)
+    await auth_service.bootstrap_from_env(
+        settings.webnut_admin_user, settings.webnut_admin_password
+    )
+    dispatcher = NotificationDispatcher(db, event_log, secret_box=secret_box)
     version_checker = VersionChecker(
         db,
         dispatcher,
@@ -128,9 +139,11 @@ async def lifespan(app: FastAPI):
     app.state.ws_hub = ws_hub
     app.state.event_log = event_log
     app.state.secret_box = secret_box
+    app.state.ssh_key_store = ssh_key_store
     app.state.supervisor = supervisor
     app.state.nut_manager = nut_manager
     app.state.nut_client = nut_client
+    app.state.auth_service = auth_service
     app.state.dispatcher = dispatcher
     app.state.version_checker = version_checker
     app.state.ip_checker = ActiveIpCheckerService(db, event_log)
@@ -185,7 +198,34 @@ async def lifespan(app: FastAPI):
         return
 
     # Role: main
-    repeater = NutRepeaterServer(bind_host="0.0.0.0", port=settings.nut_port)
+    async def _verify_repeater_nut_login(username: str, password: str) -> bool:
+        clean_user = username.strip()
+        if not clean_user or not password:
+            return False
+        acct_row = await db.fetch_one(
+            "SELECT password_enc FROM nut_client_accounts WHERE username = ?",
+            (clean_user,),
+        )
+        if acct_row and acct_row.get("password_enc"):
+            expected = secret_box.decrypt(str(acct_row["password_enc"]))
+            if expected and hmac.compare_digest(password, expected):
+                return True
+        try:
+            users_parsed, _ = nut_manager.read_config("upsd.users", mask_secrets=False)
+            for entry in users_parsed.get("users", []):
+                if str(entry.get("username") or "").strip() == clean_user:
+                    expected_pw = str(entry.get("password") or "")
+                    if expected_pw and hmac.compare_digest(password, expected_pw):
+                        return True
+        except Exception:
+            pass
+        return False
+
+    repeater = NutRepeaterServer(
+        bind_host="0.0.0.0",
+        port=settings.nut_port,
+        auth_verifier=_verify_repeater_nut_login,
+    )
     repeater_hub = RepeaterHub(
         db=db,
         event_log=event_log,
@@ -203,6 +243,7 @@ async def lifespan(app: FastAPI):
         secret_box=secret_box,
         repeater_hub=repeater_hub,
         nut_active=nut_active,
+        ssh_key_store=ssh_key_store,
     )
     host_monitor = HostMonitor(
         db,
@@ -280,6 +321,87 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_AUTH_EXEMPT_EXACT = {
+    "/api/health",
+    "/api/auth/status",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/repeaters/join",
+    "/api/integrations/prometheus/metrics",
+    "/api/integrations/homepage/summary",
+    "/api/integrations/homeassistant/info",
+    "/api/integrations/homeassistant/state",
+}
+_AUTH_EXEMPT_HA_WAKE_RE = re.compile(r"^/api/integrations/homeassistant/hosts/\d+/wake$")
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' ws: wss:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def is_auth_exempt_path(path: str) -> bool:
+    cleaned = path.rstrip("/") or "/"
+    if cleaned in _AUTH_EXEMPT_EXACT:
+        return True
+    return bool(_AUTH_EXEMPT_HA_WAKE_RE.match(cleaned))
+
+
+def is_same_origin_headers(headers) -> bool:
+    """Validate browser Origin header against Host / X-Forwarded-Host when Origin is sent."""
+    origin = (headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    if origin.lower() == "null":
+        return False
+    parsed = urlparse(origin)
+    if not parsed.netloc:
+        return False
+    expected_host = (
+        (headers.get("x-forwarded-host") or headers.get("host") or "")
+        .split(",", 1)[0]
+        .strip()
+        .lower()
+    )
+    if not expected_host:
+        return False
+    return hmac.compare_digest(parsed.netloc.lower(), expected_host)
+
+
+@app.middleware("http")
+async def session_auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/"):
+        exempt = is_auth_exempt_path(path)
+        if request.method.upper() in _MUTATING_METHODS and not is_same_origin_headers(request.headers):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-origin state-modifying request blocked"},
+            )
+        if not exempt:
+            auth_service = getattr(request.app.state, "auth_service", None)
+            if auth_service is not None and await auth_service.is_enabled():
+                token = request.cookies.get(SESSION_COOKIE_NAME)
+                user = await auth_service.verify_session_token(token)
+                if user is None:
+                    return JSONResponse(status_code=401, content={"detail": "Authentication required"})
+
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
+    return response
+
+
+app.include_router(auth_router)
 app.include_router(nut_router)
 app.include_router(hosts_router)
 app.include_router(ip_checker_router)
@@ -329,6 +451,15 @@ async def websocket_repeater_tunnel(websocket: WebSocket) -> None:
 
 @app.websocket("/ws/live")
 async def websocket_live(websocket: WebSocket) -> None:
+    if not is_same_origin_headers(websocket.headers):
+        await websocket.close(code=4403)
+        return
+    auth_service = getattr(websocket.app.state, "auth_service", None)
+    if auth_service is not None and await auth_service.is_enabled():
+        token = websocket.cookies.get(SESSION_COOKIE_NAME)
+        if await auth_service.verify_session_token(token) is None:
+            await websocket.close(code=4401)
+            return
     ws_hub: WebSocketHub = websocket.app.state.ws_hub
     await ws_hub.connect(websocket)
     try:

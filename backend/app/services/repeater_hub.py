@@ -24,6 +24,7 @@ from app.models.schemas import (
     RepeaterJoinTokenView,
     RepeaterNodeUpdateRequest,
     RepeaterNodeView,
+    validate_optional_http_url,
 )
 from app.notifications.dispatcher import NotificationDispatcher
 from app.nut.client_config import detect_local_lan_ip
@@ -202,8 +203,9 @@ class RepeaterHub:
             "    restart: unless-stopped\n"
             "    network_mode: host\n"
             "    cap_add:\n"
-            "      - NET_ADMIN\n"
             "      - NET_RAW\n"
+            "    security_opt:\n"
+            "      - no-new-privileges:true\n"
             "    devices:\n"
             "      - /dev/bus/usb:/dev/bus/usb\n"
             "    environment:\n"
@@ -533,11 +535,36 @@ class RepeaterHub:
         finally:
             session.pending_rpcs.pop(req_id, None)
 
+    def get_node_name(self, node_id: int) -> str:
+        session = self._sessions.get(node_id)
+        if session is not None:
+            return session.name
+        for node in self._nodes_cache:
+            if int(node.get("id", 0)) == int(node_id):
+                return str(node.get("name") or f"Node #{node_id}")
+        return f"Node #{node_id}"
+
+    async def send_wol_via_repeater(
+        self,
+        node_id: int,
+        mac_address: str,
+        subnet_broadcast: str | None = None,
+    ) -> dict[str, Any]:
+        return await self.call_rpc(
+            int(node_id),
+            "send_wol",
+            {
+                "mac_address": mac_address,
+                "subnet_broadcast": subnet_broadcast,
+            },
+            timeout=10.0,
+        )
+
     def _extract_ws_token(self, websocket: WebSocket) -> str:
         auth = str(websocket.headers.get("authorization") or "").strip()
         if auth.lower().startswith("bearer "):
             return auth[7:].strip()
-        return str(websocket.query_params.get("token") or "").strip()
+        return ""
 
     async def handle_websocket(self, websocket: WebSocket) -> None:
         token = self._extract_ws_token(websocket)
@@ -621,8 +648,12 @@ class RepeaterHub:
                 mtype = str(msg.get("type") or "")
 
                 if mtype == "hello":
-                    app_ver = str(msg.get("app_version") or "").strip()
-                    ui_url = str(msg.get("ui_url") or "").strip()
+                    app_ver = str(msg.get("app_version") or "").strip()[:40]
+                    raw_ui_url = str(msg.get("ui_url") or "").strip()
+                    try:
+                        ui_url = validate_optional_http_url(raw_ui_url, "ui_url")
+                    except ValueError:
+                        ui_url = ""
                     updates: list[str] = ["last_seen_at = ?", "updated_at = ?"]
                     params: list[Any] = [utc_now_iso(), utc_now_iso()]
                     if app_ver:

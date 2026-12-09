@@ -235,8 +235,8 @@ async def run_ups_command(
         try:
             res = await repeater_hub.call_rpc(
                 node_id,
-                "set_var",
-                {"ups_name": raw_ups, "var_name": safe_var, "value": safe_val},
+                "run_command",
+                {"ups_name": raw_ups, "command": safe_cmd},
             )
             ok = bool(res.get("ok", False))
             msg = str(res.get("message") or "")
@@ -246,21 +246,19 @@ async def run_ups_command(
         await event_log.record(
             "ups_control",
             "success" if ok else "error",
-            "ups_set_var",
-            f"SET VAR '{safe_var}' on '{safe_ups}' ({node_name}) = '{safe_val}': {msg}",
+            "ups_instant_command",
+            f"INSTCMD '{safe_cmd}' on '{safe_ups}' ({node_name}): {msg}",
             {
                 "ups_name": safe_ups,
-                "var_name": safe_var,
-                "value": safe_val,
+                "command": safe_cmd,
                 "ok": ok,
                 "node": node_name,
             },
         )
-        return SetUpsVarResponse(
+        return RunUpsCommandResponse(
             ok=ok,
             ups_name=safe_ups,
-            var_name=safe_var,
-            value=safe_val,
+            command=safe_cmd,
             message=msg,
         )
 

@@ -269,11 +269,18 @@ export interface HostPayload {
   ssh_password: string;
   ssh_sudo_password: string;
   ssh_shutdown_cmd: string;
+  ssh_auth_type: "password" | "key";
+  ssh_private_key: string;
+  reset_ssh_host_key?: boolean;
+  wol_repeater_node_id: number | null;
 }
 
 export interface HostRecord extends HostPayload {
   id: number;
   ssh_password_configured: boolean;
+  ssh_private_key_configured: boolean;
+  ssh_host_key_pinned?: boolean;
+  ssh_host_key_fingerprint?: string;
   is_online: boolean;
   last_seen_at: string | null;
   was_online_before_outage: boolean;
@@ -289,11 +296,29 @@ export interface SshDeployRequest {
   ssh_username: string;
   ssh_password: string;
   ssh_sudo_password: string;
+  ssh_auth_type?: "password" | "key";
+  ssh_private_key?: string;
   save_credentials: boolean;
   nut_username: string;
   nut_password: string;
   final_delay: number;
   shutdown_cmd: string;
+}
+
+export interface SshPublicKeyResponse {
+  public_key: string;
+  fingerprint: string;
+  install_command: string;
+}
+
+export interface WolDiagnosticResponse {
+  ok: boolean;
+  mac_address: string;
+  relay_mode: "local" | "repeater" | "local_fallback";
+  relay_node_name: string;
+  discovered_interfaces: string[];
+  targets_sent: string[];
+  error: string | null;
 }
 
 export interface SshDeployResponse {
@@ -394,8 +419,28 @@ export interface NotificationRuleItem {
   priority: number;
 }
 
+export type NotificationProviderType = "pushover" | "discord" | "slack" | "ntfy" | "webhook";
+export type WebhookProviderType = "discord" | "slack" | "ntfy" | "webhook";
+
+export interface WebhookProviderConfigPayload {
+  enabled: boolean;
+  url: string;
+  token: string;
+  topic: string;
+}
+
+export interface WebhookProviderConfigView extends WebhookProviderConfigPayload {
+  provider_type: WebhookProviderType;
+  url_configured: boolean;
+  token_configured: boolean;
+}
+
 export interface NotificationSettings {
   pushover: PushoverConfigView;
+  discord: WebhookProviderConfigView;
+  slack: WebhookProviderConfigView;
+  ntfy: WebhookProviderConfigView;
+  webhook: WebhookProviderConfigView;
   rules: NotificationRuleItem[];
 }
 
@@ -1040,4 +1085,31 @@ export interface IpCheckerScanResponse {
   active_count: number;
   scanned_at: string;
   entries: DiscoveredIpEntry[];
+}
+
+export interface AuthStatus {
+  enabled: boolean;
+  authenticated: boolean;
+  username: string;
+  password_configured: boolean;
+}
+
+export interface MigrationCheckItem {
+  name: string;
+  status: "pass" | "warn" | "fail";
+  detail: string;
+}
+
+export interface MigrationFileDiff {
+  filename: NutConfigFile;
+  changed: boolean;
+  diff: string;
+}
+
+export interface MigrationPrecheckResponse {
+  migration_mode: boolean;
+  backup_timestamp: string | null;
+  ready: boolean;
+  checks: MigrationCheckItem[];
+  diffs: MigrationFileDiff[];
 }

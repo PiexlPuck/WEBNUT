@@ -20,10 +20,13 @@ from app.models.schemas import (
     UpsmonConfModel,
     UpsmonMonitorEntry,
     UpsmonNotifyFlag,
+    validate_safe_shutdown_command,
 )
 
 _IDENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _CONTROL_CHAR_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
+_NUT_CONF_SHELL_META_RE = re.compile(r"[;|&`<>]|\$\(")
+_SENSITIVE_UPS_DIRECTIVES = {"community", "authpassword", "privpassword", "password"}
 
 
 def _ensure_safe_token(value: str, label: str, allow_spaces: bool = False) -> str:
@@ -115,16 +118,23 @@ def serialize_nut_conf(model: NutConfModel) -> str:
     for extra in model.extra_lines:
         cleaned = _ensure_safe_value(extra, "nut.conf extra line")
         if cleaned:
+            if _NUT_CONF_SHELL_META_RE.search(cleaned):
+                raise ValueError("nut.conf extra lines cannot contain shell command operators")
             lines.append(cleaned)
     return "\n".join(lines) + "\n"
 
 
 # --- ups.conf ---
 
-def parse_ups_conf(content: str) -> UpsConfModel:
+def parse_ups_conf(content: str, mask_secrets: bool = False) -> UpsConfModel:
     global_directives: list[UpsDirective] = []
     ups_list: list[UpsDefinition] = []
     current_section: dict[str, Any] | None = None
+
+    def _maybe_mask(k: str, v: str) -> str:
+        if mask_secrets and v and k.strip().lower() in _SENSITIVE_UPS_DIRECTIVES:
+            return SECRET_MASK
+        return v
 
     def flush_section() -> None:
         if current_section is None:
@@ -142,7 +152,7 @@ def parse_ups_conf(content: str) -> UpsConfModel:
             elif kl == "desc":
                 desc = v
             else:
-                directives.append(UpsDirective(key=k, value=v))
+                directives.append(UpsDirective(key=k, value=_maybe_mask(k, v)))
         ups_list.append(
             UpsDefinition(
                 name=current_section["name"],
@@ -169,7 +179,7 @@ def parse_ups_conf(content: str) -> UpsConfModel:
             key = line.strip()
             val = ""
         if current_section is None:
-            global_directives.append(UpsDirective(key=key, value=val))
+            global_directives.append(UpsDirective(key=key, value=_maybe_mask(key, val)))
         else:
             current_section["items"].append((key, val))
 
@@ -427,13 +437,20 @@ def parse_upsmon_conf(content: str, mask_secrets: bool = False) -> UpsmonConfMod
 def serialize_upsmon_conf(model: UpsmonConfModel) -> str:
     lines = ["# Managed by WEBNUT"]
     run_as = _ensure_ident(model.run_as_user, "RUN_AS_USER")
+    if run_as.lower() == "root":
+        raise ValueError("RUN_AS_USER cannot be 'root' inside WebNUT")
     lines.append(f"RUN_AS_USER {run_as}")
     lines.append(f"MINSUPPLIES {model.minsupplies}")
-    shutdowncmd = _ensure_safe_value(model.shutdowncmd or "/bin/true", "SHUTDOWNCMD")
+    shutdowncmd = validate_safe_shutdown_command(
+        _ensure_safe_value(model.shutdowncmd or "/bin/true", "SHUTDOWNCMD")
+    )
     lines.append(f'SHUTDOWNCMD "{shutdowncmd.replace(chr(34), chr(92) + chr(34))}"')
+    clean_notifycmd = ""
     if model.notifycmd.strip():
-        notifycmd = _ensure_safe_value(model.notifycmd, "NOTIFYCMD")
-        lines.append(f'NOTIFYCMD "{notifycmd.replace(chr(34), chr(92) + chr(34))}"')
+        clean_notifycmd = _ensure_safe_value(model.notifycmd, "NOTIFYCMD")
+        if clean_notifycmd not in ("/usr/sbin/upssched", "/sbin/upssched"):
+            raise ValueError("NOTIFYCMD may only be empty or '/usr/sbin/upssched'")
+        lines.append(f'NOTIFYCMD "{clean_notifycmd}"')
     lines.append(f"POLLFREQ {model.pollfreq}")
     lines.append(f"POLLFREQALERT {model.pollfreqalert}")
     lines.append(f"HOSTSYNC {model.hostsync}")
@@ -451,11 +468,18 @@ def serialize_upsmon_conf(model: UpsmonConfModel) -> str:
     for nf in model.notifyflags:
         ev = _ensure_ident(nf.event.upper(), "NOTIFYFLAG event")
         fl = _ensure_safe_token(nf.flags.upper(), "NOTIFYFLAG flags", allow_spaces=False)
+        flag_tokens = {tok.strip() for tok in fl.split("+") if tok.strip()}
+        if "EXEC" in flag_tokens and not clean_notifycmd:
+            raise ValueError("NOTIFYFLAG EXEC requires NOTIFYCMD '/usr/sbin/upssched'")
         lines.append(f"NOTIFYFLAG {ev} {fl}")
 
+    forbidden_extra_kw = {"RUN_AS_USER", "SHUTDOWNCMD", "NOTIFYCMD", "MONITOR", "NOTIFYFLAG"}
     for extra in model.extra_lines:
         cleaned = _ensure_safe_value(extra, "upsmon.conf extra line")
         if cleaned:
+            first_kw = cleaned.split(None, 1)[0].upper()
+            if first_kw in forbidden_extra_kw:
+                raise ValueError(f"Directive '{first_kw}' must not be placed in extra_lines")
             lines.append(cleaned)
 
     return "\n".join(lines) + "\n"
@@ -471,7 +495,7 @@ def parse_config_file(
     if filename == "nut.conf":
         return parse_nut_conf(content).model_dump()
     if filename == "ups.conf":
-        return parse_ups_conf(content).model_dump()
+        return parse_ups_conf(content, mask_secrets=mask_secrets).model_dump()
     if filename == "upsd.conf":
         return parse_upsd_conf(content).model_dump()
     if filename == "upsd.users":
@@ -502,7 +526,44 @@ def merge_masked_secrets(
 ) -> dict[str, Any]:
     """Replace SECRET_MASK sentinel values in incoming payload with existing passwords."""
     merged = dict(incoming)
-    if filename == "upsd.users":
+    if filename == "ups.conf":
+        existing_ups = parse_ups_conf(existing_raw, mask_secrets=False)
+        global_map = {
+            d.key.strip().lower(): d.value
+            for d in existing_ups.global_directives
+            if d.key.strip().lower() in _SENSITIVE_UPS_DIRECTIVES
+        }
+        new_globals = []
+        for gd in merged.get("global_directives", []):
+            item = dict(gd)
+            k_low = str(item.get("key") or "").strip().lower()
+            if k_low in _SENSITIVE_UPS_DIRECTIVES and item.get("value") == SECRET_MASK:
+                item["value"] = global_map.get(k_low, "")
+            new_globals.append(item)
+        merged["global_directives"] = new_globals
+
+        ups_dir_map: dict[tuple[str, str], str] = {}
+        for u in existing_ups.ups_list:
+            for d in u.directives:
+                k_low = d.key.strip().lower()
+                if k_low in _SENSITIVE_UPS_DIRECTIVES:
+                    ups_dir_map[(u.name, k_low)] = d.value
+
+        new_ups_list = []
+        for u in merged.get("ups_list", []):
+            u_copy = dict(u)
+            uname = str(u_copy.get("name") or "")
+            new_dirs = []
+            for d in u_copy.get("directives", []):
+                d_copy = dict(d)
+                k_low = str(d_copy.get("key") or "").strip().lower()
+                if k_low in _SENSITIVE_UPS_DIRECTIVES and d_copy.get("value") == SECRET_MASK:
+                    d_copy["value"] = ups_dir_map.get((uname, k_low), "")
+                new_dirs.append(d_copy)
+            u_copy["directives"] = new_dirs
+            new_ups_list.append(u_copy)
+        merged["ups_list"] = new_ups_list
+    elif filename == "upsd.users":
         existing = parse_upsd_users(existing_raw, mask_secrets=False)
         pw_map = {u.username: u.password for u in existing.users}
         users = []

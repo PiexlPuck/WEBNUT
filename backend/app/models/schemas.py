@@ -2,11 +2,91 @@
 
 from __future__ import annotations
 
+import ipaddress
+import re
+import shlex
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from urllib.parse import urlparse
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 SECRET_MASK = "********"
+_SHELL_META_RE = re.compile(r"[\r\n\x00;|&`$()<>]")
+_ALLOWED_SHUTDOWN_BINS = {
+    "shutdown",
+    "/sbin/shutdown",
+    "/usr/sbin/shutdown",
+    "poweroff",
+    "/sbin/poweroff",
+    "/usr/sbin/poweroff",
+    "halt",
+    "/sbin/halt",
+    "/usr/sbin/halt",
+    "systemctl",
+    "/bin/systemctl",
+    "/usr/bin/systemctl",
+    "midclt",
+    "/usr/bin/midclt",
+    "/usr/local/bin/midclt",
+    "synopoweroff",
+    "/sbin/synopoweroff",
+    "/usr/syno/sbin/synopoweroff",
+    "/bin/true",
+    "/usr/bin/true",
+}
+
+
+def validate_safe_shutdown_command(raw_cmd: str) -> str:
+    """Validate a shutdown command against shell metacharacters and allowlisted power binaries."""
+    cleaned = (raw_cmd or "").strip()
+    if not cleaned:
+        return cleaned
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned) or _SHELL_META_RE.search(cleaned):
+        raise ValueError(
+            "Shutdown command cannot contain newlines, control characters, or shell chaining operators (; | & $ ` ( ) < >)"
+        )
+    try:
+        tokens = shlex.split(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Malformed shutdown command quoting: {exc}") from exc
+    if not tokens:
+        raise ValueError("Shutdown command cannot be empty")
+
+    idx = 0
+    if tokens[0] in ("sudo", "/usr/bin/sudo"):
+        idx = 1
+        while idx < len(tokens) and tokens[idx].startswith("-"):
+            flag = tokens[idx]
+            idx += 1
+            if flag in ("-p", "-u") and idx < len(tokens):
+                idx += 1
+    if idx >= len(tokens):
+        raise ValueError("Shutdown command missing executable after sudo")
+
+    exe = tokens[idx]
+    rest = [t.lower() for t in tokens[idx + 1 :]]
+    if exe not in _ALLOWED_SHUTDOWN_BINS:
+        raise ValueError(
+            f"Unsupported shutdown executable '{exe}'. Allowed utilities: shutdown, poweroff, systemctl poweroff, midclt call system.shutdown."
+        )
+    if exe.endswith("systemctl") and not any(t in ("poweroff", "halt") for t in rest):
+        raise ValueError("systemctl shutdown commands must invoke 'poweroff' or 'halt'")
+    if exe.endswith("midclt") and "system.shutdown" not in rest:
+        raise ValueError("midclt shutdown commands must invoke 'system.shutdown'")
+    return cleaned
+
+
+def validate_optional_http_url(raw_url: str, field_label: str = "URL") -> str:
+    """Ensure a non-empty URL uses strictly http:// or https:// with a valid host."""
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError(f"{field_label} contains invalid control characters")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{field_label} must be a valid http:// or https:// URL")
+    return cleaned
 
 NutConfigFile = Literal[
     "nut.conf",
@@ -167,6 +247,39 @@ class SnmpScanRequest(BaseModel):
     community: str = Field(default="public", max_length=64)
     snmp_version: Literal["v1", "v2c", "v3"] = "v2c"
 
+    @field_validator("community")
+    @classmethod
+    def _validate_snmp_community(cls, v: str) -> str:
+        cleaned = v.strip()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("SNMP community cannot contain control characters")
+        if cleaned.startswith("-"):
+            raise ValueError("SNMP community cannot start with '-'")
+        return cleaned or "public"
+
+    @model_validator(mode="after")
+    def _validate_snmp_ip_range(self) -> SnmpScanRequest:
+        try:
+            start = ipaddress.IPv4Address(self.start_ip.strip())
+            end = ipaddress.IPv4Address(self.end_ip.strip())
+        except ValueError as exc:
+            raise ValueError(f"start_ip and end_ip must be valid IPv4 addresses: {exc}") from exc
+        for label, ip_obj in (("start_ip", start), ("end_ip", end)):
+            if ip_obj.is_loopback or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_link_local:
+                raise ValueError(f"{label} ({ip_obj}) is not a valid unicast LAN address")
+            if not ip_obj.is_private:
+                raise ValueError(f"{label} ({ip_obj}) must be within a private RFC1918 LAN subnet")
+        if int(end) < int(start):
+            raise ValueError("end_ip must be greater than or equal to start_ip")
+        host_count = int(end) - int(start) + 1
+        if host_count > 1024:
+            raise ValueError(
+                f"SNMP scan range ({host_count} addresses) exceeds maximum of 1,024 addresses (/22)."
+            )
+        self.start_ip = str(start)
+        self.end_ip = str(end)
+        return self
+
 
 class ScannedSnmpDevice(BaseModel):
     suggested_name: str
@@ -316,6 +429,9 @@ class HostBase(BaseModel):
     ssh_password: str = Field(default="", max_length=256)
     ssh_sudo_password: str = Field(default="", max_length=256)
     ssh_shutdown_cmd: str = Field(default="sudo -S shutdown -h now", max_length=256)
+    ssh_auth_type: Literal["password", "key"] = "password"
+    ssh_private_key: str = Field(default="", max_length=8192)
+    wol_repeater_node_id: int | None = Field(default=None, ge=1)
 
     @field_validator("subnet_broadcast")
     @classmethod
@@ -326,16 +442,27 @@ class HostBase(BaseModel):
 
 
 class HostCreate(HostBase):
-    pass
+    @field_validator("ssh_shutdown_cmd")
+    @classmethod
+    def _validate_create_shutdown_cmd(cls, v: str) -> str:
+        return validate_safe_shutdown_command(v or "sudo -S shutdown -h now")
 
 
 class HostUpdate(HostBase):
-    pass
+    reset_ssh_host_key: bool = False
+
+    @field_validator("ssh_shutdown_cmd")
+    @classmethod
+    def _validate_update_shutdown_cmd(cls, v: str) -> str:
+        return validate_safe_shutdown_command(v or "sudo -S shutdown -h now")
 
 
 class HostRecord(HostBase):
     id: int
     ssh_password_configured: bool = False
+    ssh_private_key_configured: bool = False
+    ssh_host_key_pinned: bool = False
+    ssh_host_key_fingerprint: str = ""
     is_online: bool
     last_seen_at: str | None = None
     was_online_before_outage: bool
@@ -358,6 +485,9 @@ class SshTestRequest(BaseModel):
     ssh_port: int = Field(default=22, ge=1, le=65535)
     ssh_username: str = Field(min_length=1, max_length=64)
     ssh_password: str = Field(default="", max_length=256)
+    ssh_auth_type: Literal["password", "key"] = "password"
+    ssh_private_key: str = Field(default="", max_length=8192)
+    reset_ssh_host_key: bool = False
 
 
 class SshDeployRequest(BaseModel):
@@ -365,11 +495,34 @@ class SshDeployRequest(BaseModel):
     ssh_username: str = Field(min_length=1, max_length=64)
     ssh_password: str = Field(default="", max_length=256)
     ssh_sudo_password: str = Field(default="", max_length=256)
+    ssh_auth_type: Literal["password", "key"] = "password"
+    ssh_private_key: str = Field(default="", max_length=8192)
+    reset_ssh_host_key: bool = False
     save_credentials: bool = False
     nut_username: str = Field(default="monuser", min_length=1, max_length=64)
     nut_password: str = Field(default="", max_length=256)
     final_delay: int = Field(default=5, ge=0, le=600)
     shutdown_cmd: str = Field(default="/sbin/shutdown -h +0", max_length=256)
+
+    @field_validator("nut_username")
+    @classmethod
+    def _validate_nut_user(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not re.match(r"^[A-Za-z0-9_.-]+$", cleaned):
+            raise ValueError("nut_username may only contain letters, digits, '_', '-', and '.'")
+        return cleaned
+
+    @field_validator("nut_password")
+    @classmethod
+    def _validate_nut_pw(cls, v: str) -> str:
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in v):
+            raise ValueError("nut_password cannot contain whitespace or control characters")
+        return v
+
+    @field_validator("shutdown_cmd")
+    @classmethod
+    def _validate_deploy_shutdown(cls, v: str) -> str:
+        return validate_safe_shutdown_command(v or "/sbin/shutdown -h +0")
 
 
 class SshDeployResponse(BaseModel):
@@ -395,6 +548,22 @@ class ArpLookupResponse(BaseModel):
 
 class ManualWakeRequest(BaseModel):
     track_retries: bool = True
+
+
+class SshPublicKeyResponse(BaseModel):
+    public_key: str
+    fingerprint: str
+    install_command: str
+
+
+class WolDiagnosticResponse(BaseModel):
+    ok: bool
+    mac_address: str
+    relay_mode: Literal["local", "repeater", "local_fallback"]
+    relay_node_name: str = ""
+    discovered_interfaces: list[str] = Field(default_factory=list)
+    targets_sent: list[str] = Field(default_factory=list)
+    error: str | None = None
 
 
 # --- NUT Client Configurator Models ---
@@ -460,6 +629,11 @@ class NutClientConfigRequest(BaseModel):
     host_id: int | None = None
     device_name: str = Field(default="", max_length=100)
     save_record: bool = True
+
+    @field_validator("shutdown_cmd")
+    @classmethod
+    def _validate_client_shutdown_cmd(cls, v: str) -> str:
+        return validate_safe_shutdown_command(v or "/sbin/shutdown -h +0")
 
 
 class GeneratedConfigFile(BaseModel):
@@ -605,13 +779,45 @@ class NotificationRulesUpdateRequest(BaseModel):
     rules: list[NotificationRuleItem]
 
 
+NotificationProviderType = Literal["pushover", "discord", "slack", "ntfy", "webhook"]
+
+
+class WebhookProviderConfigRequest(BaseModel):
+    enabled: bool = False
+    url: str = Field(default="", max_length=512)
+    token: str = Field(default="", max_length=256)
+    topic: str = Field(default="", max_length=128)
+
+
+class WebhookProviderConfigView(BaseModel):
+    provider_type: Literal["discord", "slack", "ntfy", "webhook"]
+    enabled: bool = False
+    url_configured: bool = False
+    token_configured: bool = False
+    url: str = ""
+    token: str = ""
+    topic: str = ""
+
+
 class NotificationSettingsResponse(BaseModel):
     pushover: PushoverConfigView
+    discord: WebhookProviderConfigView = Field(
+        default_factory=lambda: WebhookProviderConfigView(provider_type="discord")
+    )
+    slack: WebhookProviderConfigView = Field(
+        default_factory=lambda: WebhookProviderConfigView(provider_type="slack")
+    )
+    ntfy: WebhookProviderConfigView = Field(
+        default_factory=lambda: WebhookProviderConfigView(provider_type="ntfy")
+    )
+    webhook: WebhookProviderConfigView = Field(
+        default_factory=lambda: WebhookProviderConfigView(provider_type="webhook")
+    )
     rules: list[NotificationRuleItem]
 
 
 class NotificationTestRequest(BaseModel):
-    provider_type: str = "pushover"
+    provider_type: NotificationProviderType = "pushover"
     priority: int = Field(default=0, ge=-2, le=2)
 
 
@@ -1011,6 +1217,11 @@ class RepeaterJoinRequest(BaseModel):
     ui_url: str = Field(default="", max_length=255)
     app_version: str = Field(default="", max_length=32)
 
+    @field_validator("ui_url")
+    @classmethod
+    def _validate_join_ui_url(cls, v: str) -> str:
+        return validate_optional_http_url(v, "ui_url")
+
 
 class RepeaterJoinResponse(BaseModel):
     node_id: int
@@ -1042,12 +1253,24 @@ class RepeaterNodeUpdateRequest(BaseModel):
     ui_url: str | None = Field(default=None, max_length=255)
     enabled: bool | None = None
 
+    @field_validator("ui_url")
+    @classmethod
+    def _validate_node_ui_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_optional_http_url(v, "ui_url")
+
 
 class RepeaterLinkPairRequest(BaseModel):
     main_url: str = Field(min_length=1, max_length=255)
     join_token: str = Field(min_length=8, max_length=256)
     node_name: str = Field(min_length=1, max_length=80)
     public_url: str = Field(default="", max_length=255)
+
+    @field_validator("public_url")
+    @classmethod
+    def _validate_public_url(cls, v: str) -> str:
+        return validate_optional_http_url(v, "public_url")
 
 
 class RepeaterLocalUpsPreview(BaseModel):
@@ -1257,3 +1480,46 @@ class IpCheckerScanResponse(BaseModel):
     active_count: int
     scanned_at: str
     entries: list[DiscoveredIpEntry] = Field(default_factory=list)
+
+
+# --- Optional Web UI Authentication ---
+
+class AuthStatusResponse(BaseModel):
+    enabled: bool = False
+    authenticated: bool = True
+    username: str = "admin"
+    password_configured: bool = False
+
+
+class AuthLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AuthConfigUpdateRequest(BaseModel):
+    enabled: bool
+    username: str = Field(default="admin", min_length=1, max_length=64)
+    password: str = Field(default="", max_length=256)
+    current_password: str = Field(default="", max_length=256)
+
+
+# --- Pre-Cutover NUT Migration Check & Diff ---
+
+class MigrationCheckItem(BaseModel):
+    name: str
+    status: Literal["pass", "warn", "fail"]
+    detail: str
+
+
+class MigrationFileDiff(BaseModel):
+    filename: NutConfigFile
+    changed: bool
+    diff: str = ""
+
+
+class MigrationPrecheckResponse(BaseModel):
+    migration_mode: bool
+    backup_timestamp: str | None = None
+    ready: bool
+    checks: list[MigrationCheckItem] = Field(default_factory=list)
+    diffs: list[MigrationFileDiff] = Field(default_factory=list)

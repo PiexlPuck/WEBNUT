@@ -50,7 +50,14 @@ function normalizeHost(raw: Record<string, unknown>): HostRecord {
     ssh_password: String(raw.ssh_password ?? ""),
     ssh_sudo_password: String(raw.ssh_sudo_password ?? ""),
     ssh_shutdown_cmd: String(raw.ssh_shutdown_cmd ?? "sudo -S shutdown -h now"),
+    ssh_auth_type: raw.ssh_auth_type === "key" ? "key" : "password",
+    ssh_private_key: String(raw.ssh_private_key ?? ""),
+    wol_repeater_node_id:
+      raw.wol_repeater_node_id !== null && raw.wol_repeater_node_id !== undefined
+        ? Number(raw.wol_repeater_node_id)
+        : null,
     ssh_password_configured: Boolean(raw.ssh_password_configured),
+    ssh_private_key_configured: Boolean(raw.ssh_private_key_configured),
   };
 }
 
@@ -93,7 +100,7 @@ const DEFAULT_ORCHESTRATOR: OrchestratorState = {
   updated_at: new Date().toISOString(),
 };
 
-export function useLiveTelemetry(): LiveState {
+export function useLiveTelemetry(enabled = true): LiveState {
   const [wsConnected, setWsConnected] = useState(false);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [onboarding, setOnboarding] = useState<OnboardingState | null>(null);
@@ -134,6 +141,7 @@ export function useLiveTelemetry(): LiveState {
   }, []);
 
   const refreshAll = useCallback(async () => {
+    if (!enabled) return;
     try {
       const [info, ob] = await Promise.all([
         api.getSystemInfo(),
@@ -175,7 +183,7 @@ export function useLiveTelemetry(): LiveState {
     } catch {
       // Ignore transient hydration failures
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
     const label = systemInfo?.instance_name?.trim() || onboarding?.instance_name?.trim() || "WebNUT";
@@ -185,10 +193,16 @@ export function useLiveTelemetry(): LiveState {
   }, [systemInfo?.instance_name, systemInfo?.role, onboarding?.instance_name]);
 
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    if (enabled) {
+      void refreshAll();
+    }
+  }, [enabled, refreshAll]);
 
   useEffect(() => {
+    if (!enabled) {
+      setWsConnected(false);
+      return;
+    }
     let disposed = false;
     let ws: WebSocket | null = null;
 
@@ -252,7 +266,7 @@ export function useLiveTelemetry(): LiveState {
       }
       ws?.close();
     };
-  }, []);
+  }, [enabled]);
 
   return {
     wsConnected,

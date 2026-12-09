@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Bell, CheckCircle2, Send, ShieldAlert } from "lucide-react";
 import { api, ApiError } from "../api/client";
-import type { NotificationRuleItem, PushoverConfigPayload } from "../types";
+import type {
+  NotificationProviderType,
+  NotificationRuleItem,
+  PushoverConfigPayload,
+  WebhookProviderConfigPayload,
+  WebhookProviderType,
+} from "../types";
 
 const EVENT_LABELS: Record<string, { label: string; desc: string }> = {
   ups_on_battery: {
@@ -84,6 +90,13 @@ export function NotificationsPage() {
     emergency_retry_sec: 60,
     emergency_expire_sec: 3600,
   });
+  const [activeProvider, setActiveProvider] = useState<NotificationProviderType>("pushover");
+  const [webhooks, setWebhooks] = useState<Record<WebhookProviderType, WebhookProviderConfigPayload>>({
+    discord: { enabled: false, url: "", token: "", topic: "" },
+    slack: { enabled: false, url: "", token: "", topic: "" },
+    ntfy: { enabled: false, url: "https://ntfy.sh", token: "", topic: "" },
+    webhook: { enabled: false, url: "", token: "", topic: "" },
+  });
   const [rules, setRules] = useState<NotificationRuleItem[]>([]);
   const [wasConfigured, setWasConfigured] = useState(false);
   const userToggledEnabled = useRef(false);
@@ -105,6 +118,32 @@ export function NotificationsPage() {
         sound: settings.pushover.sound,
         emergency_retry_sec: settings.pushover.emergency_retry_sec,
         emergency_expire_sec: settings.pushover.emergency_expire_sec,
+      });
+      setWebhooks({
+        discord: {
+          enabled: settings.discord?.enabled ?? false,
+          url: settings.discord?.url ?? "",
+          token: settings.discord?.token ?? "",
+          topic: "",
+        },
+        slack: {
+          enabled: settings.slack?.enabled ?? false,
+          url: settings.slack?.url ?? "",
+          token: settings.slack?.token ?? "",
+          topic: "",
+        },
+        ntfy: {
+          enabled: settings.ntfy?.enabled ?? false,
+          url: settings.ntfy?.url || "https://ntfy.sh",
+          token: settings.ntfy?.token ?? "",
+          topic: settings.ntfy?.topic ?? "",
+        },
+        webhook: {
+          enabled: settings.webhook?.enabled ?? false,
+          url: settings.webhook?.url ?? "",
+          token: settings.webhook?.token ?? "",
+          topic: "",
+        },
       });
       setRules(settings.rules);
     })();
@@ -131,8 +170,14 @@ export function NotificationsPage() {
     setFeedback(null);
     try {
       await api.updatePushover(form);
+      await Promise.all([
+        api.updateWebhookProvider("discord", webhooks.discord),
+        api.updateWebhookProvider("slack", webhooks.slack),
+        api.updateWebhookProvider("ntfy", webhooks.ntfy),
+        api.updateWebhookProvider("webhook", webhooks.webhook),
+      ]);
       await api.updateNotificationRules(rules);
-      setFeedback({ ok: true, msg: "Notification settings and event rules saved." });
+      setFeedback({ ok: true, msg: "Notification providers and event rules saved." });
     } catch (err) {
       setFeedback({
         ok: false,
@@ -147,17 +192,21 @@ export function NotificationsPage() {
     setTesting(true);
     setFeedback(null);
     try {
-      await api.updatePushover(form);
-      const res = await api.sendTestNotification(0);
+      if (activeProvider === "pushover") {
+        await api.updatePushover(form);
+      } else {
+        await api.updateWebhookProvider(activeProvider, webhooks[activeProvider]);
+      }
+      const res = await api.sendTestNotification(0, activeProvider);
       setFeedback(
         res.provider_enabled
           ? {
               ok: true,
-              msg: `Test notification delivered via Pushover for "${res.instance_name}".`,
+              msg: `Test notification delivered via ${res.provider} for "${res.instance_name}".`,
             }
           : {
               ok: false,
-              msg: `Test notification delivered for "${res.instance_name}", but Pushover live alerts are currently DISABLED — turn on "Enabled" and click Save Settings to receive real alerts.`,
+              msg: `Test notification delivered via ${res.provider} for "${res.instance_name}", but live alerts for ${res.provider} are currently DISABLED — turn on "Enabled" and click Save Settings to receive real alerts.`,
             }
       );
     } catch (err) {
@@ -211,7 +260,37 @@ export function NotificationsPage() {
         </div>
       )}
 
-      {/* Pushover Config */}
+      {/* Provider Tabs */}
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            { id: "pushover", label: "Pushover", on: form.enabled },
+            { id: "discord", label: "Discord", on: webhooks.discord.enabled },
+            { id: "slack", label: "Slack", on: webhooks.slack.enabled },
+            { id: "ntfy", label: "ntfy", on: webhooks.ntfy.enabled },
+            { id: "webhook", label: "Webhook", on: webhooks.webhook.enabled },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveProvider(tab.id)}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-medium transition-colors ${
+              activeProvider === tab.id
+                ? "bg-indigo-600/20 text-indigo-200 border-indigo-500/50"
+                : "bg-surface-900 text-slate-400 border-slate-800 hover:text-white"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${tab.on ? "bg-emerald-400" : "bg-slate-600"}`}
+            />
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Active Provider Card */}
+      {activeProvider === "pushover" ? (
       <div className="rounded-2xl border border-slate-800 bg-surface-900 p-5 space-y-5">
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
           <div className="flex items-center gap-2.5">
@@ -337,6 +416,101 @@ export function NotificationsPage() {
           </div>
         </div>
       </div>
+      ) : (
+      <div className="rounded-2xl border border-slate-800 bg-surface-900 p-5 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+          <div className="flex items-center gap-2.5">
+            <Bell className="h-5 w-5 text-indigo-400" />
+            <div>
+              <h3 className="text-base font-semibold text-white capitalize">
+                {activeProvider} Provider
+              </h3>
+              <p className="text-xs text-slate-400">
+                Receive real-time WebNUT event alerts over {activeProvider}
+              </p>
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={webhooks[activeProvider].enabled}
+              onChange={(e) =>
+                setWebhooks((prev) => ({
+                  ...prev,
+                  [activeProvider]: { ...prev[activeProvider], enabled: e.target.checked },
+                }))
+              }
+              className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+            />
+            Enabled
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className={activeProvider === "ntfy" ? "" : "md:col-span-2"}>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              {activeProvider === "ntfy" ? "ntfy Server URL" : "Webhook URL"}
+            </label>
+            <input
+              type="text"
+              value={webhooks[activeProvider].url}
+              onChange={(e) =>
+                setWebhooks((prev) => ({
+                  ...prev,
+                  [activeProvider]: { ...prev[activeProvider], url: e.target.value },
+                }))
+              }
+              placeholder={
+                activeProvider === "discord"
+                  ? "https://discord.com/api/webhooks/..."
+                  : activeProvider === "slack"
+                  ? "https://hooks.slack.com/services/..."
+                  : activeProvider === "ntfy"
+                  ? "https://ntfy.sh"
+                  : "https://example.com/webhook"
+              }
+              className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
+            />
+          </div>
+          {activeProvider === "ntfy" && (
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">ntfy Topic</label>
+              <input
+                type="text"
+                value={webhooks.ntfy.topic}
+                onChange={(e) =>
+                  setWebhooks((prev) => ({
+                    ...prev,
+                    ntfy: { ...prev.ntfy, topic: e.target.value },
+                  }))
+                }
+                placeholder="webnut-ups-alerts"
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+          )}
+          {(activeProvider === "ntfy" || activeProvider === "webhook") && (
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Bearer Token (Optional)
+              </label>
+              <input
+                type="password"
+                value={webhooks[activeProvider].token}
+                onChange={(e) =>
+                  setWebhooks((prev) => ({
+                    ...prev,
+                    [activeProvider]: { ...prev[activeProvider], token: e.target.value },
+                  }))
+                }
+                placeholder="Optional Authorization Bearer token"
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+          )}
+        </div>
+      </div>
+      )}
 
       {/* Event Rules */}
       <div className="rounded-2xl border border-slate-800 bg-surface-900 overflow-hidden">

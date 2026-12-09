@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from app.database import Database, fetch_public_hosts, utc_now_iso
 from app.models.schemas import OrchestratorConfigModel, OrchestratorStateModel
@@ -64,6 +64,7 @@ class RecoveryOrchestrator:
         ssh_shutdown_fn: SshShutdownFn = execute_ssh_shutdown,
         repeater_hub: Any = None,
         nut_active: bool = True,
+        ssh_key_store: Any = None,
     ) -> None:
         self.db = db
         self.nut_client = nut_client
@@ -78,6 +79,7 @@ class RecoveryOrchestrator:
         self.ssh_shutdown_fn = ssh_shutdown_fn
         self.repeater_hub = repeater_hub
         self.nut_active = nut_active
+        self.ssh_key_store = ssh_key_store
 
         self._poll_task: asyncio.Task[None] | None = None
         self._recovery_task: asyncio.Task[None] | None = None
@@ -395,27 +397,55 @@ class RecoveryOrchestrator:
         if mode in ("ssh", "both") and hid not in self._host_ssh_shutdown_sent:
             self._host_ssh_shutdown_sent.add(hid)
             ssh_user = str(host.get("ssh_username") or "").strip()
+            ssh_auth_type = str(host.get("ssh_auth_type") or "password")
             ssh_pw_enc = str(host.get("ssh_password_enc") or "")
+            ssh_key_enc = str(host.get("ssh_private_key_enc") or "")
             ssh_sudo_enc = str(host.get("ssh_sudo_password_enc") or "")
-            if ssh_user and ssh_pw_enc and self.secret_box is not None:
-                pw = self.secret_box.decrypt(ssh_pw_enc)
-                sudo_pw = self.secret_box.decrypt(ssh_sudo_enc)
-                ok, detail = await self.ssh_shutdown_fn(
-                    str(host["ip_or_host"]),
-                    int(host.get("ssh_port") or 22),
-                    ssh_user,
-                    pw,
-                    sudo_pw,
-                    str(host.get("ssh_shutdown_cmd") or "sudo -S shutdown -h now"),
-                )
+            pw = self.secret_box.decrypt(ssh_pw_enc) if (ssh_pw_enc and self.secret_box) else ""
+            sudo_pw = self.secret_box.decrypt(ssh_sudo_enc) if (ssh_sudo_enc and self.secret_box) else ""
+            key_pem = ""
+            if ssh_auth_type == "key":
+                if ssh_key_enc and self.secret_box:
+                    key_pem = self.secret_box.decrypt(ssh_key_enc)
+                elif self.ssh_key_store is not None:
+                    key_pem = self.ssh_key_store.get_private_key_pem()
+
+            can_ssh = bool(ssh_user and ((ssh_auth_type == "password" and pw) or (ssh_auth_type == "key" and key_pem)))
+            if can_ssh:
+                shutdown_cmd = str(host.get("ssh_shutdown_cmd") or "sudo -S shutdown -h now")
+                extra_kwargs: dict[str, Any] = {}
+                if self.ssh_shutdown_fn is execute_ssh_shutdown:
+                    extra_kwargs["expected_host_key"] = str(host.get("ssh_host_key") or "")
+                if ssh_auth_type == "key":
+                    ok, detail = await self.ssh_shutdown_fn(  # type: ignore[call-arg]
+                        str(host["ip_or_host"]),
+                        int(host.get("ssh_port") or 22),
+                        ssh_user,
+                        pw,
+                        sudo_pw,
+                        shutdown_cmd,
+                        ssh_auth_type="key",
+                        private_key_pem=key_pem,
+                        **extra_kwargs,
+                    )
+                else:
+                    ok, detail = await self.ssh_shutdown_fn(
+                        str(host["ip_or_host"]),
+                        int(host.get("ssh_port") or 22),
+                        ssh_user,
+                        pw,
+                        sudo_pw,
+                        shutdown_cmd,
+                        **extra_kwargs,
+                    )
                 if ok:
                     triggered_now = True
                 await self.event_log.record(
                     "orchestrator",
                     "warning" if ok else "error",
                     "host_ssh_shutdown",
-                    f"SSH fallback shutdown for '{name}': {detail}",
-                    {"host_id": hid, "ok": ok, "reason": reason},
+                    f"SSH fallback shutdown for '{name}' ({ssh_auth_type}): {detail}",
+                    {"host_id": hid, "ok": ok, "reason": reason, "ssh_auth_type": ssh_auth_type},
                 )
 
         if triggered_now:
@@ -1180,13 +1210,34 @@ class RecoveryOrchestrator:
                 await self._broadcast_hosts()
                 return True
 
-            # Send real magic packet
+            # Send real magic packet (via assigned Repeater node or local interfaces)
             try:
-                targets = self.wol_sender(mac, host["subnet_broadcast"])
+                relay_node_id = host.get("wol_repeater_node_id")
+                relay_note = "local"
+                if relay_node_id and self.repeater_hub is not None:
+                    try:
+                        rpc_res = await self.repeater_hub.send_wol_via_repeater(
+                            int(relay_node_id), mac, host["subnet_broadcast"]
+                        )
+                        targets = list(rpc_res.get("targets") or [])
+                        relay_note = f"repeater:{self.repeater_hub.get_node_name(int(relay_node_id))}"
+                    except Exception as relay_exc:
+                        logger.warning(
+                            "Repeater WoL relay failed for '%s' (node %s): %s — falling back to local broadcast",
+                            name,
+                            relay_node_id,
+                            relay_exc,
+                        )
+                        targets = self.wol_sender(mac, host["subnet_broadcast"])
+                        relay_note = "local_fallback"
+                else:
+                    targets = self.wol_sender(mac, host["subnet_broadcast"])
+
                 logger.info(
-                    "Sent WoL magic packet to '%s' (%s) via %s (attempt %d/%d)",
+                    "Sent WoL magic packet to '%s' (%s) [%s] via %s (attempt %d/%d)",
                     name,
                     mac,
+                    relay_note,
                     ", ".join(targets),
                     attempt,
                     max_retries,
@@ -1195,8 +1246,8 @@ class RecoveryOrchestrator:
                     "wol",
                     "info",
                     "wol_packet_sent",
-                    f"Sent WoL magic packet to '{name}' ({mac}) via {', '.join(targets)} (attempt {attempt}/{max_retries})",
-                    {"host_id": host_id, "mac": mac, "targets": targets, "attempt": attempt},
+                    f"Sent WoL magic packet to '{name}' ({mac}) [{relay_note}] via {', '.join(targets)} (attempt {attempt}/{max_retries})",
+                    {"host_id": host_id, "mac": mac, "targets": targets, "attempt": attempt, "relay": relay_note},
                 )
             except Exception as exc:
                 err_msg = f"Failed to send WoL packet: {exc}"

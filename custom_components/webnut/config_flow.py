@@ -19,6 +19,7 @@ from .api import (
     WebNutConnectionError,
     WebNutDisabledError,
     WebNutError,
+    normalize_webnut_host,
 )
 from .const import (
     CONF_SCAN_INTERVAL,
@@ -55,16 +56,19 @@ class WebNutConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_validate(self, data: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
         verify_ssl = bool(data.get(CONF_VERIFY_SSL, True))
-        client = WebNutApiClient(
-            async_get_clientsession(self.hass, verify_ssl=verify_ssl),
-            host=str(data[CONF_HOST]),
-            port=int(data[CONF_PORT]),
-            api_key=str(data.get(CONF_API_KEY) or ""),
-            use_ssl=bool(data.get(CONF_USE_SSL, False)),
-            verify_ssl=verify_ssl,
-        )
         try:
+            safe_host = normalize_webnut_host(str(data[CONF_HOST]))
+            client = WebNutApiClient(
+                async_get_clientsession(self.hass, verify_ssl=verify_ssl),
+                host=safe_host,
+                port=int(data[CONF_PORT]),
+                api_key=str(data.get(CONF_API_KEY) or ""),
+                use_ssl=bool(data.get(CONF_USE_SSL, False)),
+                verify_ssl=verify_ssl,
+            )
             info = await client.async_get_info()
+        except ValueError:
+            return None, "cannot_connect"
         except WebNutAuthError:
             return None, "invalid_auth"
         except WebNutDisabledError:
@@ -81,7 +85,15 @@ class WebNutConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            user_input[CONF_HOST] = str(user_input[CONF_HOST]).strip()
+            try:
+                user_input[CONF_HOST] = normalize_webnut_host(str(user_input[CONF_HOST]))
+            except ValueError:
+                errors["base"] = "cannot_connect"
+                return self.async_show_form(
+                    step_id="user",
+                    data_schema=_user_schema(user_input),
+                    errors=errors,
+                )
             info, error = await self._async_validate(user_input)
             if error:
                 errors["base"] = error

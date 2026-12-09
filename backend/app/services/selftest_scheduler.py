@@ -103,6 +103,7 @@ def compute_next_run(
 async def resolve_control_credentials_with_source(
     db: Database,
     nut_manager: Any,
+    secret_box: Any = None,
 ) -> tuple[str, str, str]:
     """Resolve NUT control credentials from external config or local upsd.users."""
     conn_row = await db.fetch_one(
@@ -110,7 +111,14 @@ async def resolve_control_credentials_with_source(
     )
     if conn_row and conn_row.get("mode") == "external":
         username = str(conn_row.get("username") or "").strip()
-        password = str(conn_row.get("password") or "")
+        raw_pw = str(conn_row.get("password") or "")
+        if secret_box is None:
+            from app.config import settings
+            from app.services.crypto import SecretBox
+
+            if SecretBox.is_prefixed_ciphertext(raw_pw):
+                secret_box = SecretBox(settings.webnut_data_dir)
+        password = secret_box.decrypt_or_plain(raw_pw) if secret_box is not None else raw_pw
         if username:
             return username, password, "external_config"
         return "", "", "none"

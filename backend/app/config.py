@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     webnut_node_name: str = ""
     webnut_repeater_public_url: str = ""
     webnut_repeater_heartbeat_timeout_sec: int = 30
+    webnut_admin_user: str = "admin"
+    webnut_admin_password: str = ""
     tz: str = "UTC"
 
     @field_validator("webnut_role", mode="before")

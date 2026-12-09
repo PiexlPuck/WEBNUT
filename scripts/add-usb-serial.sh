@@ -200,12 +200,13 @@ EOF
 }
 
 create_udev_rule_if_requested() {
-  local vid="$1"
-  local pid="$2"
-  local serial="$3"
-  local alias_name="$4"
+  local vid pid serial alias_name
+  vid="$(printf "%s" "$1" | tr -cd '0-9a-fA-F')"
+  pid="$(printf "%s" "$2" | tr -cd '0-9a-fA-F')"
+  serial="$(printf "%s" "$3" | tr -cd 'A-Za-z0-9_.:-')"
+  alias_name="$(printf "%s" "$4" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
   local rule_file="/etc/udev/rules.d/99-webnut-ups.rules"
-  local symlink_name="webnut-ups-${alias_name}"
+  local symlink_name="webnut-ups-${alias_name:-ups}"
 
   if [ -z "$vid" ] || [ -z "$pid" ]; then
     echo ""

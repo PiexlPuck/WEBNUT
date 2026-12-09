@@ -5,8 +5,9 @@ services:
     restart: unless-stopped
     network_mode: host
     cap_add:
-      - NET_ADMIN
       - NET_RAW
+    security_opt:
+      - no-new-privileges:true
     devices:
       - /dev/bus/usb:/dev/bus/usb
     # Uncomment privileged mode if hot-plugging USB UPS devices without container restart
@@ -17,6 +18,8 @@ services:
       - NUT_PORT=${NUT_PORT:-3493}
       - WEBNUT_NUT_ACTIVE=${WEBNUT_NUT_ACTIVE:-true}
       - WEBNUT_IP_CHECKER_ENABLED=${WEBNUT_IP_CHECKER_ENABLED:-false}
+      - WEBNUT_ADMIN_USER=${WEBNUT_ADMIN_USER:-}
+      - WEBNUT_ADMIN_PASSWORD=${WEBNUT_ADMIN_PASSWORD:-}
     volumes:
       - ./data/nut:/etc/nut
       - ./data/app:/app/data

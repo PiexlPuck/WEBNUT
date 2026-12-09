@@ -24,6 +24,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import type {
   HardwareScanResponse,
+  MigrationPrecheckResponse,
   NutConfData,
   NutConfigFile,
   NutConnectionConfigPayload,
@@ -45,6 +46,7 @@ import type {
 interface NutConfigPageProps {
   services: NutServiceStatus[];
   telemetry: TelemetrySnapshot;
+  nutActive?: boolean;
   onRefresh: () => Promise<void>;
   repeaterMode?: boolean;
 }
@@ -126,10 +128,14 @@ const SNMP_MIBS = [
 export function NutConfigPage({
   services,
   telemetry,
+  nutActive = true,
   onRefresh,
   repeaterMode = false,
 }: NutConfigPageProps) {
   const [sourceTab, setSourceTab] = useState<"usb" | "snmp" | "external">("usb");
+  const [migrationCheck, setMigrationCheck] = useState<MigrationPrecheckResponse | null>(null);
+  const [checkingMigration, setCheckingMigration] = useState(false);
+  const [expandedDiff, setExpandedDiff] = useState<string | null>(null);
   const [repeater, setRepeater] = useState<RepeaterStatusResponse | null>(null);
   const [policy, setPolicy] = useState<OrchestratorConfig | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -790,6 +796,93 @@ export function NutConfigPage({
           </div>
         ))}
       </div>
+
+      {!nutActive && !repeaterMode && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-amber-200">
+                Pre-Cutover Config Check &amp; Host Backup Diff
+              </h3>
+              <p className="text-xs text-slate-400">
+                Verify parsed NUT syntax and review changes against your backed-up host configs before
+                running <code>--complete-migration</code>.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={checkingMigration}
+              onClick={() => {
+                setCheckingMigration(true);
+                void api
+                  .getNutMigrationCheck()
+                  .then(setMigrationCheck)
+                  .finally(() => setCheckingMigration(false));
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-semibold text-amber-100 disabled:opacity-50 self-start sm:self-auto"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingMigration ? "animate-spin" : ""}`} />
+              {checkingMigration ? "Checking..." : "Run Pre-Cutover Check"}
+            </button>
+          </div>
+
+          {migrationCheck && (
+            <div className="space-y-3 pt-2 border-t border-amber-500/20 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {migrationCheck.checks.map((chk) => (
+                  <div
+                    key={chk.name}
+                    className={`rounded-lg border px-3 py-2 ${
+                      chk.status === "pass"
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                        : chk.status === "warn"
+                        ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+                        : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                    }`}
+                  >
+                    <div className="font-semibold flex items-center justify-between">
+                      <span>{chk.name}</span>
+                      <span className="uppercase text-[10px]">{chk.status}</span>
+                    </div>
+                    <div className="text-[11px] opacity-90 mt-0.5">{chk.detail}</div>
+                  </div>
+                ))}
+              </div>
+              {migrationCheck.diffs.some((d) => d.changed) && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-300">
+                    Modified vs Host Backup ({migrationCheck.backup_timestamp ?? "baseline"}):
+                  </div>
+                  {migrationCheck.diffs
+                    .filter((d) => d.changed)
+                    .map((d) => (
+                      <div
+                        key={d.filename}
+                        className="rounded-lg border border-slate-800 bg-surface-950 overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedDiff((prev) => (prev === d.filename ? null : d.filename))
+                          }
+                          className="w-full px-3 py-2 flex items-center justify-between text-left font-mono text-[11px] text-indigo-300 hover:bg-surface-900"
+                        >
+                          <span>{d.filename}</span>
+                          <span>{expandedDiff === d.filename ? "Hide diff" : "View diff"}</span>
+                        </button>
+                        {expandedDiff === d.filename && (
+                          <pre className="p-3 border-t border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto">
+                            {d.diff}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {feedback && (
         <div

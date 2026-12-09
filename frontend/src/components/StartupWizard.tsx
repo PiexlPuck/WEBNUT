@@ -76,10 +76,10 @@ const MAIN_STEPS: WizardStepDef[] = [
   },
   {
     id: "repeaters",
-    title: "Remote Repeater Nodes (Optional)",
+    title: "Remote Nodes (Repeaters) — Optional",
     subtitle: "Join secondary Raspberry Pis or servers running WEBNUT_ROLE=repeater over a secure tunnel.",
     targetTab: "repeaters",
-    targetLabel: "Open Repeaters",
+    targetLabel: "Open Remote Nodes",
   },
   {
     id: "hosts",
@@ -493,7 +493,7 @@ export function StartupWizard({
                     detail: onboarding?.has_pushover ? "Enabled" : "Not configured",
                   },
                   {
-                    label: "Remote Repeaters (Optional)",
+                    label: "Remote Nodes (Repeaters)",
                     done: Boolean(onboarding?.has_repeaters),
                     detail: `${repeatersCount} node(s)`,
                   },
@@ -554,7 +554,7 @@ export function StartupWizard({
               In <strong>UPS Setup</strong>, click <strong>Scan Hardware (USB &amp; Serial)</strong>{" "}
               to auto-detect plugged-in UPSes, configure an <strong>SNMP Network UPS</strong>, or{" "}
               {role === "main"
-                ? "mirror an existing NUT server."
+                ? "connect an External NUT Server."
                 : "verify local NUT daemons before streaming to Main."}
             </p>
             <button
@@ -589,7 +589,7 @@ export function StartupWizard({
 
             <div className="space-y-2">
               <div className="font-medium text-slate-200">
-                When UPS goes On Battery (OB) and utility power returns before low battery:
+                When the UPS switches to On Battery and AC power returns before Low Battery:
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
@@ -601,9 +601,9 @@ export function StartupWizard({
                       : "border-slate-800 bg-surface-900 text-slate-300 hover:border-slate-700"
                   }`}
                 >
-                  <div className="font-semibold text-xs">Try starting hosts anyway</div>
+                  <div className="font-semibold text-xs">Wake hosts after any battery event</div>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Send Wake-on-LAN to offline hosts on any OB &rarr; OL power return.
+                    Send Wake-on-LAN to offline hosts whenever On Battery &rarr; AC Restored occurs.
                   </p>
                 </button>
                 <button
@@ -616,10 +616,10 @@ export function StartupWizard({
                   }`}
                 >
                   <div className="font-semibold text-xs">
-                    Only restart after Low Battery / shutdown
+                    Only wake hosts if a shutdown was triggered
                   </div>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Skip WoL on brief brownouts unless LB/FSD or a host shutdown fired.
+                    Skip WoL on brief power blips unless Low Battery or a host shutdown rule fired.
                   </p>
                 </button>
               </div>
@@ -628,13 +628,26 @@ export function StartupWizard({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">Monitored UPS</label>
-                <input
-                  type="text"
+                <select
                   value={orchForm.monitored_ups}
                   onChange={(e) => updateOrch("monitored_ups", e.target.value)}
-                  placeholder={telemetry.ups_list[0]?.name || "Auto (first UPS)"}
                   className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white font-mono"
-                />
+                >
+                  <option value="">
+                    Auto ({telemetry.ups_list[0]?.name || "first detected UPS"})
+                  </option>
+                  {telemetry.ups_list.map((u) => (
+                    <option key={u.name} value={u.name}>
+                      {u.name}
+                    </option>
+                  ))}
+                  {orchForm.monitored_ups &&
+                    !telemetry.ups_list.some((u) => u.name === orchForm.monitored_ups) && (
+                      <option value={orchForm.monitored_ups}>
+                        {orchForm.monitored_ups} (saved)
+                      </option>
+                    )}
+                </select>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">
@@ -651,7 +664,7 @@ export function StartupWizard({
               </div>
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">
-                  Stability Hold (sec)
+                  Power Stability Wait (sec)
                 </label>
                 <input
                   type="number"
@@ -667,7 +680,7 @@ export function StartupWizard({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
                 <label className="block text-[11px] text-slate-400 mb-1">
-                  UPS Disconnect Policy
+                  If UPS Communication Is Lost
                 </label>
                 <select
                   value={orchForm.disconnect_policy}
@@ -679,22 +692,24 @@ export function StartupWizard({
                   }
                   className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
                 >
-                  <option value="keep_running">Keep Hosts Running &amp; Alert</option>
-                  <option value="shutdown_after_grace">Hold OL &amp; Shutdown After Grace</option>
+                  <option value="keep_running">Keep hosts running &amp; alert only</option>
+                  <option value="shutdown_after_grace">
+                    Wait grace period, then shut down hosts
+                  </option>
                 </select>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">
-                  Grace Window (sec)
+                  Disconnect Grace Period (min)
                 </label>
                 <input
                   type="number"
                   min={0}
-                  max={86400}
+                  max={1440}
                   disabled={orchForm.disconnect_policy === "keep_running"}
-                  value={orchForm.disconnect_grace_sec}
+                  value={Math.round(orchForm.disconnect_grace_sec / 60)}
                   onChange={(e) =>
-                    updateOrch("disconnect_grace_sec", Math.max(0, Number(e.target.value)))
+                    updateOrch("disconnect_grace_sec", Math.max(0, Number(e.target.value)) * 60)
                   }
                   className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white disabled:opacity-50"
                 />
@@ -755,7 +770,7 @@ export function StartupWizard({
                 ) : (
                   <ChevronRight className="h-3.5 w-3.5" />
                 )}
-                Advanced Polling &amp; Built-in Repeater
+                Advanced Polling &amp; WebNUT NUT Server
               </button>
               {showAdvancedOrch && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
@@ -791,7 +806,7 @@ export function StartupWizard({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Repeater Port
+                      NUT Server Port
                     </label>
                     <input
                       type="number"
@@ -811,7 +826,7 @@ export function StartupWizard({
                       onChange={(e) => updateOrch("repeater_enabled", e.target.checked)}
                       className="rounded border-slate-600 bg-surface-900 text-indigo-500"
                     />
-                    Repeater Enabled
+                    NUT Server Enabled
                   </label>
                 </div>
               )}
@@ -836,15 +851,15 @@ export function StartupWizard({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-medium text-white">
                 <Radio className="h-4 w-4 text-sky-400" />
-                <span>Remote Repeater Nodes</span>
+                <span>Remote Nodes (Repeaters)</span>
               </div>
               <span className="font-mono text-slate-300">{repeatersCount} paired</span>
             </div>
             <p className="text-slate-400 leading-relaxed">
               If you have UPS units connected to other Raspberry Pis or servers, deploy{" "}
               <code>docker-compose.repeater.yml</code> there and generate a Join Token on the{" "}
-              <strong>Repeaters</strong> page. All remote UPSes appear automatically across Dashboard,
-              Hosts, Self-Tests, and Home Assistant.
+              <strong>Remote Nodes</strong> page. All remote UPSes appear automatically across
+              Dashboard, Hosts, Self-Tests, and Home Assistant.
             </p>
             <button
               type="button"
@@ -852,7 +867,7 @@ export function StartupWizard({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs font-medium text-slate-200"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              Open Repeaters Page
+              Open Remote Nodes Page
             </button>
           </div>
         )}

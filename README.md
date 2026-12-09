@@ -6,7 +6,7 @@
 
 **A self-hosted, Docker-first UPS manager, Smart NUT Repeater, outage orchestrator, and Wake-on-LAN recovery suite.**
 
-[![Version](https://img.shields.io/badge/version-v3.0.0-6366f1?style=for-the-badge)](VERSION)
+[![Version](https://img.shields.io/badge/version-v3.1.0-6366f1?style=for-the-badge)](VERSION)
 [![Docker](https://img.shields.io/badge/Docker-Compose%20v2-2496ED?style=for-the-badge&logo=docker&logoColor=white)](docker-compose.yml)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/app/main.py)
 [![React](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/package.json)

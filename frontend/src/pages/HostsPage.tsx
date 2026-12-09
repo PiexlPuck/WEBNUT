@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Edit2,
   FlaskConical,
@@ -11,11 +13,12 @@ import {
   Radio,
   Search,
   Settings,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ConnectHostModal } from "../components/ConnectHostModal";
+import { HowItWorksGuide } from "../components/HowItWorksGuide";
 import { Modal } from "../components/Modal";
 import { RecoveryBanner } from "../components/RecoveryBanner";
 import { WakeStateBadge } from "../components/StatusBadge";
@@ -26,11 +29,11 @@ import type {
   HostRecord,
   HostTestRunResponse,
   NutClientPlatform,
+  NutClientsOverview,
   OrchestratorConfig,
   OrchestratorState,
   RepeaterNodeView,
   ShutdownMode,
-  SshDeployResponse,
   SshPublicKeyResponse,
   TelemetrySnapshot,
   WolDiagnosticResponse,
@@ -112,14 +115,17 @@ export function HostsPage({
     cold_start_wake_always_wake: true,
   });
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [showAdvancedPolicy, setShowAdvancedPolicy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<HostPayload>(EMPTY_HOST);
+  const [showAdvancedHost, setShowAdvancedHost] = useState(false);
   const [arpLoading, setArpLoading] = useState(false);
   const [arpMsg, setArpMsg] = useState<string | null>(null);
   const [savingHost, setSavingHost] = useState(false);
+  const [newlyCreatedHost, setNewlyCreatedHost] = useState<HostRecord | null>(null);
 
   const [simModalOpen, setSimModalOpen] = useState(false);
   const [simMode, setSimMode] = useState<"single" | "bulk">("bulk");
@@ -133,23 +139,9 @@ export function HostsPage({
   const [deleteTarget, setDeleteTarget] = useState<HostRecord | null>(null);
   const [deletingHost, setDeletingHost] = useState(false);
 
-  // Quick One-Button SSH Deploy Modal
-  const [deployHost, setDeployHost] = useState<HostRecord | null>(null);
-  const [sshForm, setSshForm] = useState({
-    ssh_port: 22,
-    ssh_username: "root",
-    ssh_password: "",
-    ssh_sudo_password: "",
-    ssh_auth_type: "password" as "password" | "key",
-    ssh_private_key: "",
-    save_credentials: true,
-    nut_username: "monuser",
-    nut_password: "",
-    final_delay: 5,
-    shutdown_cmd: "/sbin/shutdown -h +0",
-  });
-  const [deploying, setDeploying] = useState(false);
-  const [deployResult, setDeployResult] = useState<SshDeployResponse | null>(null);
+  // Unified Connect Client Modal (SSH Deploy + Manual Script/Config)
+  const [connectHost, setConnectHost] = useState<HostRecord | null>(null);
+  const [clientsOverview, setClientsOverview] = useState<NutClientsOverview | null>(null);
   const [sshPubKey, setSshPubKey] = useState<SshPublicKeyResponse | null>(null);
   const [copiedPubCmd, setCopiedPubCmd] = useState(false);
   const [wolDiagResult, setWolDiagResult] = useState<{
@@ -158,6 +150,13 @@ export function HostsPage({
   } | null>(null);
   const [diagLoadingId, setDiagLoadingId] = useState<number | null>(null);
 
+  const refreshClientsOverview = useCallback(() => {
+    void api
+      .getNutClients()
+      .then(setClientsOverview)
+      .catch(() => null);
+  }, []);
+
   useEffect(() => {
     void (async () => {
       const cfg = await api.getOrchestratorConfig();
@@ -165,7 +164,31 @@ export function HostsPage({
       const pk = await api.getSshPublicKey().catch(() => null);
       if (pk) setSshPubKey(pk);
     })();
-  }, []);
+    refreshClientsOverview();
+  }, [refreshClientsOverview, hosts.length]);
+
+  const connectedHostIdSet = useMemo(() => {
+    const ids = new Set<number>();
+    const ipSet = new Set<string>();
+    const streamSet = new Set<string>();
+    for (const c of clientsOverview?.connected_clients ?? []) {
+      if (c.matched_host_id) ids.add(c.matched_host_id);
+      if (c.client_ip) ipSet.add(c.client_ip.trim());
+      if (c.ups_name) streamSet.add(c.ups_name.trim());
+    }
+    for (const u of telemetry.ups_list) {
+      for (const ip of u.connected_clients ?? []) {
+        ipSet.add(ip.trim());
+      }
+    }
+    for (const h of hosts) {
+      const slug = h.virtual_ups_name || h.nut_ups_name || "";
+      if (ipSet.has(h.ip_or_host.trim()) || (slug && streamSet.has(slug))) {
+        ids.add(h.id);
+      }
+    }
+    return ids;
+  }, [clientsOverview, telemetry.ups_list, hosts]);
 
   useEffect(() => {
     if (!prefillHost) return;
@@ -175,6 +198,7 @@ export function HostsPage({
       name: prefillHost.name,
       ip_or_host: prefillHost.ip_or_host,
     });
+    setShowAdvancedHost(false);
     setArpMsg(null);
     setModalOpen(true);
     onClearPrefillHost?.();
@@ -220,12 +244,14 @@ export function HostsPage({
   const openAddModal = () => {
     setEditingId(null);
     setForm(EMPTY_HOST);
+    setShowAdvancedHost(false);
     setArpMsg(null);
     setModalOpen(true);
   };
 
   const openEditModal = (h: HostRecord) => {
     setEditingId(h.id);
+    setShowAdvancedHost(false);
     setForm({
       name: h.name,
       ip_or_host: h.ip_or_host,
@@ -264,25 +290,6 @@ export function HostsPage({
     setArpMsg(null);
     setModalOpen(true);
   };
-
-  const openSshDeployModal = (h: HostRecord) => {
-    setDeployHost(h);
-    setDeployResult(null);
-    setSshForm({
-      ssh_port: h.ssh_port || 22,
-      ssh_username: h.ssh_username || "root",
-      ssh_password: h.ssh_password || "",
-      ssh_sudo_password: h.ssh_sudo_password || "",
-      ssh_auth_type: h.ssh_auth_type || "password",
-      ssh_private_key: h.ssh_private_key || "",
-      save_credentials: true,
-      nut_username: h.nut_client_user || "monuser",
-      nut_password: "",
-      final_delay: 5,
-      shutdown_cmd: "/sbin/shutdown -h +0",
-    });
-  };
-
   const handleRunWolDiagnostic = async (h: HostRecord) => {
     setDiagLoadingId(h.id);
     try {
@@ -295,28 +302,6 @@ export function HostsPage({
       });
     } finally {
       setDiagLoadingId(null);
-    }
-  };
-
-  const handleRunSshDeploy = async () => {
-    if (!deployHost) return;
-    setDeploying(true);
-    setDeployResult(null);
-    try {
-      const res = await api.deployHostClient(deployHost.id, sshForm);
-      setDeployResult(res);
-      await onRefresh();
-    } catch (err) {
-      setDeployResult({
-        ok: false,
-        steps: [],
-        error: err instanceof ApiError ? err.message : "SSH deployment failed",
-        virtual_ups_name: "",
-        server_host: "",
-        nut_port: 3493,
-      });
-    } finally {
-      setDeploying(false);
     }
   };
 
@@ -349,12 +334,15 @@ export function HostsPage({
     setArpMsg(null);
     try {
       if (editingId === null) {
-        await api.createHost(form);
+        const created = await api.createHost(form);
+        setModalOpen(false);
+        setNewlyCreatedHost(created);
       } else {
         await api.updateHost(editingId, form);
+        setModalOpen(false);
       }
-      setModalOpen(false);
       await onRefresh();
+      refreshClientsOverview();
     } catch (err) {
       setArpMsg(err instanceof ApiError ? err.message : "Failed to save host");
     } finally {
@@ -449,11 +437,11 @@ export function HostsPage({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            Managed Hosts &amp; Per-Host Power Rules
+            Managed Hosts &amp; Power Rules
           </h2>
           <p className="text-sm text-slate-400">
-            Configure individual shutdown battery %, OB timers, staged wake thresholds, and
-            one-button SSH client deployment
+            Register servers for automatic shutdown and Wake-on-LAN recovery, then connect each
+            host&apos;s NUT client
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -484,7 +472,46 @@ export function HostsPage({
         </div>
       </div>
 
+      <HowItWorksGuide storageKey="webnut_hosts_guide_collapsed" focusArea="hosts" />
+
       <RecoveryBanner orchestrator={orchestrator} />
+
+      {newlyCreatedHost && (
+        <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-sm font-semibold text-emerald-200 flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+              Host &ldquo;{newlyCreatedHost.name}&rdquo; added!
+            </div>
+            <p className="text-xs text-emerald-100/80">
+              Next step: deploy or generate its NUT client config so it listens to{" "}
+              <code>{newlyCreatedHost.virtual_ups_name || newlyCreatedHost.name}</code> on port{" "}
+              {policy.repeater_port}.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const target = newlyCreatedHost;
+                setNewlyCreatedHost(null);
+                setConnectHost(target);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Connect Client Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewlyCreatedHost(null)}
+              className="px-3 py-2 rounded-lg bg-surface-900/80 hover:bg-surface-800 text-xs text-slate-300"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -517,16 +544,30 @@ export function HostsPage({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Monitored UPS Name</label>
-            <input
-              type="text"
+            <label className="block text-xs text-slate-400 mb-1">Monitored UPS</label>
+            <select
               value={policy.monitored_ups}
               onChange={(e) => setPolicy({ ...policy, monitored_ups: e.target.value })}
-              placeholder={telemetry.ups_list[0]?.name || "Auto (first UPS)"}
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
-            />
+            >
+              <option value="">
+                Auto ({telemetry.ups_list[0]?.name || "first detected UPS"})
+              </option>
+              {telemetry.ups_list.map((u) => (
+                <option key={u.name} value={u.name}>
+                  {u.name}
+                </option>
+              ))}
+              {policy.monitored_ups &&
+                !telemetry.ups_list.some((u) => u.name === policy.monitored_ups) && (
+                  <option value={policy.monitored_ups}>{policy.monitored_ups} (saved)</option>
+                )}
+            </select>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Primary UPS used to decide when hosts shut down and wake up.
+            </p>
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">
@@ -542,10 +583,13 @@ export function HostsPage({
               }
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Wait until the UPS recharges to this % before waking hosts.
+            </p>
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              Stability Hold Window (sec)
+              Power Stability Wait (sec)
             </label>
             <input
               type="number"
@@ -557,38 +601,16 @@ export function HostsPage({
               }
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
             />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">
-              Host / UPS Poll (sec)
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="number"
-                min={5}
-                value={policy.host_poll_interval_sec}
-                onChange={(e) =>
-                  setPolicy({ ...policy, host_poll_interval_sec: Number(e.target.value) })
-                }
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-sm text-white"
-              />
-              <input
-                type="number"
-                min={1}
-                value={policy.ups_poll_interval_sec}
-                onChange={(e) =>
-                  setPolicy({ ...policy, ups_poll_interval_sec: Number(e.target.value) })
-                }
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-sm text-white"
-              />
-            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Wait after AC power returns to avoid waking during brief power blips.
+            </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-800/70">
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              Outage Recovery Policy (OB &rarr; OL)
+              When AC Power Returns
             </label>
             <select
               value={policy.recovery_trigger_mode}
@@ -600,20 +622,20 @@ export function HostsPage({
               }
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
             >
-              <option value="always_on_ob">Try starting hosts anyway (any OB &rarr; OL)</option>
+              <option value="always_on_ob">Wake hosts after any battery event</option>
               <option value="only_after_shutdown">
-                Only restart after Low Battery / shutdown
+                Only wake hosts if a shutdown was triggered
               </option>
             </select>
             <p className="text-[11px] text-slate-500 mt-1">
               {policy.recovery_trigger_mode === "only_after_shutdown"
-                ? "Skips WoL if power returned before Low Battery or a host shutdown rule triggered."
-                : "Runs WoL recovery whenever the UPS returns from On Battery to Online."}
+                ? "Skips Wake-on-LAN if power returned before Low Battery or a host shutdown rule triggered."
+                : "Runs Wake-on-LAN recovery whenever the UPS returns from On Battery to Online."}
             </p>
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              UPS Disconnect Policy
+              If UPS Communication Is Lost
             </label>
             <select
               value={policy.disconnect_policy}
@@ -625,24 +647,29 @@ export function HostsPage({
               }
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
             >
-              <option value="keep_running">Keep Hosts Running &amp; Alert</option>
-              <option value="shutdown_after_grace">Hold OL &amp; Shutdown After Grace</option>
+              <option value="keep_running">Keep hosts running &amp; alert only</option>
+              <option value="shutdown_after_grace">
+                Wait grace period, then shut down hosts
+              </option>
             </select>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Synced with UPS Setup — applies if USB/SNMP/UPS comms drop.
+            </p>
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              Disconnect Grace Window (sec)
+              Disconnect Grace Period (minutes)
             </label>
             <input
               type="number"
               min={0}
-              max={86400}
+              max={1440}
               disabled={policy.disconnect_policy === "keep_running"}
-              value={policy.disconnect_grace_sec}
+              value={Math.round(policy.disconnect_grace_sec / 60)}
               onChange={(e) =>
                 setPolicy({
                   ...policy,
-                  disconnect_grace_sec: Math.max(0, Number(e.target.value)),
+                  disconnect_grace_sec: Math.max(0, Number(e.target.value)) * 60,
                 })
               }
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white disabled:opacity-50"
@@ -651,44 +678,71 @@ export function HostsPage({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-800/70">
-          <div className="flex flex-wrap items-center gap-5">
-            <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={policy.auto_recovery_enabled}
+              onChange={(e) =>
+                setPolicy({ ...policy, auto_recovery_enabled: e.target.checked })
+              }
+              className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+            />
+            Auto-Wake Hosts When Power Returns
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowAdvancedPolicy((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+          >
+            {showAdvancedPolicy ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            Advanced Timing &amp; Cold-Start Settings
+          </button>
+        </div>
+
+        {showAdvancedPolicy && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-slate-800/70 rounded-xl bg-surface-950/50 p-3.5">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Host Reachability Poll (sec)
+              </label>
               <input
-                type="checkbox"
-                checked={policy.auto_recovery_enabled}
+                type="number"
+                min={5}
+                value={policy.host_poll_interval_sec}
                 onChange={(e) =>
-                  setPolicy({ ...policy, auto_recovery_enabled: e.target.checked })
+                  setPolicy({ ...policy, host_poll_interval_sec: Number(e.target.value) })
                 }
-                className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
-              Auto-Wake on OB &rarr; OL Recovery
-            </label>
-            <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
+              <p className="text-[11px] text-slate-500 mt-1">
+                How often WebNUT pings hosts to check online status.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                UPS Telemetry Poll (sec)
+              </label>
               <input
-                type="checkbox"
-                checked={policy.cold_start_resume_recovery}
+                type="number"
+                min={1}
+                value={policy.ups_poll_interval_sec}
                 onChange={(e) =>
-                  setPolicy({ ...policy, cold_start_resume_recovery: e.target.checked })
+                  setPolicy({ ...policy, ups_poll_interval_sec: Number(e.target.value) })
                 }
-                className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
-              Resume Interrupted Recovery on Boot
-            </label>
-            <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={policy.cold_start_wake_always_wake}
-                onChange={(e) =>
-                  setPolicy({ ...policy, cold_start_wake_always_wake: e.target.checked })
-                }
-                className="rounded border-slate-600 bg-surface-950 text-indigo-500"
-              />
-              Wake Offline &ldquo;Always Wake&rdquo; Hosts on Cold Start
-            </label>
-          </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-400">
-              <span>Cold-Start Boot Grace (sec)</span>
+              <p className="text-[11px] text-slate-500 mt-1">
+                How often WebNUT reads battery &amp; status from the UPS.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Cold-Start Boot Grace (sec)
+              </label>
               <input
                 type="number"
                 min={0}
@@ -700,11 +754,38 @@ export function HostsPage({
                     cold_start_boot_grace_sec: Math.max(0, Number(e.target.value)),
                   })
                 }
-                className="w-20 rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-1 text-xs text-white"
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
               />
-            </label>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Delay after WebNUT container boots before sending recovery wakes.
+              </p>
+            </div>
+            <div className="sm:col-span-3 flex flex-wrap gap-5 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={policy.cold_start_resume_recovery}
+                  onChange={(e) =>
+                    setPolicy({ ...policy, cold_start_resume_recovery: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+                />
+                Resume interrupted recovery when WebNUT boots
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={policy.cold_start_wake_always_wake}
+                  onChange={(e) =>
+                    setPolicy({ ...policy, cold_start_wake_always_wake: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+                />
+                Wake offline &ldquo;Always Wake&rdquo; hosts on WebNUT cold start
+              </label>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Host Table */}
@@ -723,6 +804,7 @@ export function HostsPage({
             <tbody className="divide-y divide-slate-800/70">
               {hosts.map((h) => {
                 const effWake = h.wake_min_battery_charge ?? policy.min_battery_charge;
+                const nutConnected = connectedHostIdSet.has(h.id);
                 return (
                   <tr key={h.id} className="hover:bg-surface-800/40">
                     <td className="px-4 py-3 font-mono text-xs text-slate-300">
@@ -739,9 +821,18 @@ export function HostsPage({
                         <span className="font-medium text-white">{h.name}</span>
                         {h.virtual_ups_name && (
                           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-950 border border-slate-700 text-sky-300">
-                            {h.virtual_ups_name}@webnut
+                            {h.virtual_ups_name}
                           </span>
                         )}
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                            nutConnected
+                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                              : "bg-slate-800 text-slate-400 border-slate-700"
+                          }`}
+                        >
+                          {nutConnected ? "NUT Connected" : "Client Not Connected"}
+                        </span>
                       </div>
                       <div className="text-xs text-slate-400 font-mono mt-0.5">
                         {h.ip_or_host} • {h.mac_address}
@@ -756,13 +847,13 @@ export function HostsPage({
                             : h.shutdown_battery_pct !== null
                             ? `≤ ${h.shutdown_battery_pct}%`
                             : h.shutdown_ob_delay_sec !== null
-                            ? `${Math.round(h.shutdown_ob_delay_sec / 60)}m OB`
-                            : "On LB"}
+                            ? `${Math.round(h.shutdown_ob_delay_sec / 60)}m On Battery`
+                            : "Low Battery"}
                         </span>{" "}
                         <span className="text-slate-500">({h.shutdown_mode})</span>
                       </div>
                       <div className="text-emerald-300">
-                        Wake: ≥ {effWake}% OL{" "}
+                        Wake: ≥ {effWake}%{" "}
                         {h.always_wake && (
                           <span className="text-indigo-300">(Always Wake)</span>
                         )}
@@ -790,19 +881,12 @@ export function HostsPage({
                         Test
                       </button>
                       <button
-                        onClick={() => openSshDeployModal(h)}
-                        title="One-Button SSH/SFTP Deploy"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-emerald-300 text-xs"
-                      >
-                        <Terminal className="h-3 w-3" />
-                        SSH Deploy
-                      </button>
-                      <button
-                        onClick={() => onOpenNutClientSetup(h.id)}
-                        title="Manual Client Config"
-                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-sky-300 text-xs"
+                        onClick={() => setConnectHost(h)}
+                        title="Deploy or generate NUT client config for this host"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium"
                       >
                         <Link2 className="h-3 w-3" />
+                        Connect Client
                       </button>
                       <button
                         onClick={() => void handleRunWolDiagnostic(h)}
@@ -859,6 +943,7 @@ export function HostsPage({
         maxWidth="max-w-3xl"
       >
         <div className="space-y-5">
+          {/* Essentials */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs text-slate-300 mb-1">Friendly Name</label>
@@ -887,7 +972,7 @@ export function HostsPage({
                   className="px-3 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs text-sky-300 whitespace-nowrap flex items-center gap-1"
                 >
                   <Search className="h-3.5 w-3.5" />
-                  {arpLoading ? "..." : "ARP MAC"}
+                  {arpLoading ? "..." : "Lookup MAC"}
                 </button>
               </div>
             </div>
@@ -900,68 +985,47 @@ export function HostsPage({
                 placeholder="AA:BB:CC:DD:EE:FF"
                 className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
               />
+              <p className="text-[11px] text-slate-500 mt-1">Required for Wake-on-LAN</p>
             </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                Virtual UPS Stream Name (Repeater)
-              </label>
-              <input
-                type="text"
-                value={form.virtual_ups_name}
-                onChange={(e) => setForm({ ...form, virtual_ups_name: e.target.value })}
-                placeholder="Auto from name (e.g. proxmox_1)"
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                Boot Priority / Stagger (sec)
-              </label>
-              <div className="flex gap-2">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  Wake at Battery %
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={form.wake_min_battery_charge ?? ""}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      wake_min_battery_charge: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                  placeholder={`Global (${policy.min_battery_charge}%)`}
+                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Boot Order</label>
                 <input
                   type="number"
                   value={form.boot_priority}
                   onChange={(e) => setForm({ ...form, boot_priority: Number(e.target.value) })}
                   className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
                 />
-                <input
-                  type="number"
-                  min={0}
-                  value={form.stagger_delay_sec}
-                  onChange={(e) =>
-                    setForm({ ...form, stagger_delay_sec: Number(e.target.value) })
-                  }
-                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
-                />
+                <p className="text-[11px] text-slate-500 mt-1">Lower boots first</p>
               </div>
-            </div>
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">
-                Wake at Battery % (blank = global {policy.min_battery_charge}%)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={form.wake_min_battery_charge ?? ""}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    wake_min_battery_charge: e.target.value ? Number(e.target.value) : null,
-                  })
-                }
-                placeholder={`e.g. 10 or 50 (default ${policy.min_battery_charge})`}
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
-              />
             </div>
           </div>
 
-          {/* Per-Host Shutdown & Disconnect Grace Rules */}
+          {/* Core Shutdown Rule */}
           <div className="pt-3 border-t border-slate-800 space-y-3">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-              Per-Host Shutdown &amp; UPS Disconnect Rules (Streamed Live via Repeater)
+              Shutdown Rules
             </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">Shutdown Method</label>
                 <select
@@ -971,15 +1035,15 @@ export function HostsPage({
                   }
                   className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs text-white"
                 >
-                  <option value="nut_stream">NUT Repeater Stream</option>
-                  <option value="both">NUT Stream + SSH Fallback</option>
+                  <option value="nut_stream">NUT Client on Host (Recommended)</option>
+                  <option value="both">NUT Client + SSH Backup</option>
                   <option value="ssh">SSH Command Only</option>
                   <option value="disabled">Never Auto-Shutdown</option>
                 </select>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">
-                  Shutdown at Battery ≤ (%)
+                  Shutdown at Battery &le; (%)
                 </label>
                 <input
                   type="number"
@@ -992,7 +1056,7 @@ export function HostsPage({
                       shutdown_battery_pct: e.target.value ? Number(e.target.value) : null,
                     })
                   }
-                  placeholder="Only on LB"
+                  placeholder="UPS Low Battery (default)"
                   className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs text-white"
                 />
               </div>
@@ -1014,237 +1078,291 @@ export function HostsPage({
                       shutdown_ob_delay_sec: e.target.value ? Number(e.target.value) * 60 : null,
                     })
                   }
-                  placeholder="None"
+                  placeholder="No timer"
                   className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs text-white"
                 />
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.enabled}
+                  onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+                  className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+                />
+                Enabled for shutdown &amp; Wake-on-LAN recovery
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setShowAdvancedHost((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs text-indigo-300 hover:text-indigo-200"
+              >
+                {showAdvancedHost ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+                Advanced Settings (Client UPS Name, Stagger, Disconnect, WoL Relay, SSH)
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Advanced Settings */}
+          {showAdvancedHost && (
+            <div className="pt-3 border-t border-slate-800 space-y-4 rounded-xl bg-surface-950/50 p-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Client UPS Name (Port {policy.repeater_port})
+                  </label>
+                  <input
+                    type="text"
+                    value={form.virtual_ups_name}
+                    onChange={(e) => setForm({ ...form, virtual_ups_name: e.target.value })}
+                    placeholder={
+                      form.name
+                        ? form.name
+                            .trim()
+                            .toLowerCase()
+                            .replace(/[^a-z0-9_-]+/g, "_")
+                        : "Auto from name"
+                    }
+                    className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Stagger Delay After Previous Host (sec)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.stagger_delay_sec}
+                    onChange={(e) =>
+                      setForm({ ...form, stagger_delay_sec: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    On UPS Disconnect Override
+                  </label>
+                  <select
+                    value={form.disconnect_policy}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        disconnect_policy: e.target.value as HostDisconnectPolicy,
+                      })
+                    }
+                    className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs text-white"
+                  >
+                    <option value="inherit">Inherit Global</option>
+                    <option value="keep_running">Keep Running</option>
+                    <option value="shutdown_after_grace">Shut Down After Grace</option>
+                  </select>
+                </div>
+              </div>
+
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">
-                  On UPS Disconnect
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Cross-VLAN Wake-on-LAN Relay (Optional)
                 </label>
                 <select
-                  value={form.disconnect_policy}
+                  value={form.wol_repeater_node_id ?? ""}
                   onChange={(e) =>
                     setForm({
                       ...form,
-                      disconnect_policy: e.target.value as HostDisconnectPolicy,
+                      wol_repeater_node_id: e.target.value ? Number(e.target.value) : null,
                     })
                   }
-                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs text-white"
+                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
                 >
-                  <option value="inherit">Inherit Global</option>
-                  <option value="keep_running">Keep Running</option>
-                  <option value="shutdown_after_grace">Shutdown After Grace</option>
+                  <option value="">Local WebNUT Network Interfaces (Default)</option>
+                  {repeaterNodes.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      Relay via Remote Node: {n.name} ({n.online ? `online • ${n.remote_ip}` : "offline"})
+                    </option>
+                  ))}
                 </select>
               </div>
-            </div>
-          </div>
 
-          {/* WoL Relay Node (Cross-VLAN) & Optional Saved SSH Credentials */}
-          <div className="pt-3 border-t border-slate-800 space-y-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Wake-on-LAN Relay Route (for cross-VLAN / multi-subnet hosts)
-              </label>
-              <select
-                value={form.wol_repeater_node_id ?? ""}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    wol_repeater_node_id: e.target.value ? Number(e.target.value) : null,
-                  })
-                }
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
-              >
-                <option value="">Local WebNUT Network Interfaces (Default)</option>
-                {repeaterNodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    Relay via Repeater: {n.name} ({n.online ? `online • ${n.remote_ip}` : "offline"})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Optional Saved SSH Credentials (Encrypted at Rest)
-              </h4>
-              <div className="flex rounded-lg bg-surface-950 border border-slate-700 p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setForm({ ...form, ssh_auth_type: "password" })}
-                  className={`px-2.5 py-1 rounded ${
-                    form.ssh_auth_type === "password"
-                      ? "bg-indigo-600 text-white"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  Password
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setForm({ ...form, ssh_auth_type: "key" })}
-                  className={`px-2.5 py-1 rounded ${
-                    form.ssh_auth_type === "key"
-                      ? "bg-indigo-600 text-white"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  SSH Key
-                </button>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Optional Saved SSH Credentials (Encrypted at Rest)
+                </h4>
+                <div className="flex rounded-lg bg-surface-950 border border-slate-700 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, ssh_auth_type: "password" })}
+                    className={`px-2.5 py-1 rounded ${
+                      form.ssh_auth_type === "password"
+                        ? "bg-indigo-600 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Password
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, ssh_auth_type: "key" })}
+                    className={`px-2.5 py-1 rounded ${
+                      form.ssh_auth_type === "key"
+                        ? "bg-indigo-600 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    SSH Key
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <input
-                type="number"
-                value={form.ssh_port}
-                onChange={(e) => setForm({ ...form, ssh_port: Number(e.target.value) })}
-                placeholder="22"
-                className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
-              />
-              <input
-                value={form.ssh_username}
-                onChange={(e) => setForm({ ...form, ssh_username: e.target.value })}
-                placeholder="SSH username"
-                className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
-              />
-              {form.ssh_auth_type === "password" ? (
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <input
-                  type="password"
-                  value={form.ssh_password}
-                  onChange={(e) => setForm({ ...form, ssh_password: e.target.value })}
-                  placeholder="SSH password"
+                  type="number"
+                  value={form.ssh_port}
+                  onChange={(e) => setForm({ ...form, ssh_port: Number(e.target.value) })}
+                  placeholder="22"
                   className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
                 />
-              ) : (
                 <input
-                  type="password"
-                  value={form.ssh_sudo_password}
-                  onChange={(e) => setForm({ ...form, ssh_sudo_password: e.target.value })}
-                  placeholder="Sudo password (optional)"
+                  value={form.ssh_username}
+                  onChange={(e) => setForm({ ...form, ssh_username: e.target.value })}
+                  placeholder="SSH username"
                   className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
                 />
-              )}
-              <input
-                value={form.ssh_shutdown_cmd}
-                onChange={(e) => setForm({ ...form, ssh_shutdown_cmd: e.target.value })}
-                placeholder="sudo -S shutdown -h now"
-                className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
-              />
-            </div>
-
-            {form.ssh_auth_type === "key" && (
-              <div className="rounded-lg border border-slate-800 bg-surface-950 p-3 space-y-2 text-xs">
-                {sshPubKey && (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
-                      <span>
-                        WebNUT Instance Public Key (<code className="text-indigo-300">{sshPubKey.fingerprint}</code>) — add to target <code>~/.ssh/authorized_keys</code>:
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void copyToClipboard(sshPubKey.install_command).then((ok) => {
-                            if (ok) {
-                              setCopiedPubCmd(true);
-                              window.setTimeout(() => setCopiedPubCmd(false), 2000);
-                            }
-                          });
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 text-[11px] text-indigo-300 shrink-0"
-                      >
-                        {copiedPubCmd ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                        {copiedPubCmd ? "Copied cmd" : "Copy setup cmd"}
-                      </button>
-                    </div>
-                    <code className="block break-all text-[11px] font-mono text-slate-400">
-                      {sshPubKey.public_key}
-                    </code>
-                  </div>
+                {form.ssh_auth_type === "password" ? (
+                  <input
+                    type="password"
+                    value={form.ssh_password}
+                    onChange={(e) => setForm({ ...form, ssh_password: e.target.value })}
+                    placeholder="SSH password"
+                    className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
+                  />
+                ) : (
+                  <input
+                    type="password"
+                    value={form.ssh_sudo_password}
+                    onChange={(e) => setForm({ ...form, ssh_sudo_password: e.target.value })}
+                    placeholder="Sudo password (optional)"
+                    className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
+                  />
                 )}
-                <textarea
-                  rows={2}
-                  value={form.ssh_private_key}
-                  onChange={(e) => setForm({ ...form, ssh_private_key: e.target.value })}
-                  placeholder="Optional custom private key PEM (leave blank to use WebNUT's built-in Ed25519 instance key)"
-                  className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-[11px] font-mono text-white"
+                <input
+                  value={form.ssh_shutdown_cmd}
+                  onChange={(e) => setForm({ ...form, ssh_shutdown_cmd: e.target.value })}
+                  placeholder="sudo -S shutdown -h now"
+                  className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-2 text-xs font-mono text-white"
                 />
               </div>
-            )}
 
-            {editingId !== null &&
-              hosts.find((item) => item.id === editingId)?.ssh_host_key_pinned && (
-                <div className="rounded-lg border border-slate-800 bg-surface-950 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-300">
-                    Pinned SSH Host Key:{" "}
-                    <code className="text-emerald-300 font-mono">
-                      {hosts.find((item) => item.id === editingId)?.ssh_host_key_fingerprint ||
-                        "Pinned (TOFU)"}
-                    </code>
-                  </span>
-                  <label className="inline-flex items-center gap-2 text-amber-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(form.reset_ssh_host_key)}
-                      onChange={(e) =>
-                        setForm({ ...form, reset_ssh_host_key: e.target.checked })
-                      }
-                      className="rounded border-slate-600 bg-surface-950 text-amber-500"
-                    />
-                    Reset pinned host key (re-trust on next SSH connection)
-                  </label>
+              {form.ssh_auth_type === "key" && (
+                <div className="rounded-lg border border-slate-800 bg-surface-950 p-3 space-y-2 text-xs">
+                  {sshPubKey && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                        <span>
+                          WebNUT Instance Public Key (<code className="text-indigo-300">{sshPubKey.fingerprint}</code>) — add to target <code>~/.ssh/authorized_keys</code>:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void copyToClipboard(sshPubKey.install_command).then((ok) => {
+                              if (ok) {
+                                setCopiedPubCmd(true);
+                                window.setTimeout(() => setCopiedPubCmd(false), 2000);
+                              }
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 text-[11px] text-indigo-300 shrink-0"
+                        >
+                          {copiedPubCmd ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                          {copiedPubCmd ? "Copied cmd" : "Copy setup cmd"}
+                        </button>
+                      </div>
+                      <code className="block break-all text-[11px] font-mono text-slate-400">
+                        {sshPubKey.public_key}
+                      </code>
+                    </div>
+                  )}
+                  <textarea
+                    rows={2}
+                    value={form.ssh_private_key}
+                    onChange={(e) => setForm({ ...form, ssh_private_key: e.target.value })}
+                    placeholder="Optional custom private key PEM (leave blank to use WebNUT's built-in Ed25519 instance key)"
+                    className="w-full rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-[11px] font-mono text-white"
+                  />
                 </div>
               )}
-          </div>
 
-          <div className="flex flex-wrap gap-6 pt-1">
-            <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.always_wake}
-                onChange={(e) => setForm({ ...form, always_wake: e.target.checked })}
-                className="rounded border-slate-600 bg-surface-950 text-indigo-500"
-              />
-              Always wake regardless of pre-outage state
-            </label>
-            <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.enabled}
-                onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-                className="rounded border-slate-600 bg-surface-950 text-indigo-500"
-              />
-              Enabled
-            </label>
-            <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.nut_client_enabled}
-                onChange={(e) => setForm({ ...form, nut_client_enabled: e.target.checked })}
-                className="rounded border-slate-600 bg-surface-950 text-indigo-500"
-              />
-              Link as Secondary NUT Client
-            </label>
-            {form.nut_client_enabled && (
-              <select
-                value={form.nut_client_platform}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    nut_client_platform: e.target.value as NutClientPlatform,
-                  })
-                }
-                className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-1 text-xs text-white"
-              >
-                <option value="linux_debian">Debian / Ubuntu / Proxmox</option>
-                <option value="linux_rhel">RHEL / Rocky / Fedora</option>
-                <option value="truenas">TrueNAS</option>
-                <option value="synology">Synology DSM</option>
-                <option value="windows">Windows</option>
-              </select>
-            )}
-          </div>
+              {editingId !== null &&
+                hosts.find((item) => item.id === editingId)?.ssh_host_key_pinned && (
+                  <div className="rounded-lg border border-slate-800 bg-surface-950 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-300">
+                      Pinned SSH Host Key:{" "}
+                      <code className="text-emerald-300 font-mono">
+                        {hosts.find((item) => item.id === editingId)?.ssh_host_key_fingerprint ||
+                          "Pinned (TOFU)"}
+                      </code>
+                    </span>
+                    <label className="inline-flex items-center gap-2 text-amber-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(form.reset_ssh_host_key)}
+                        onChange={(e) =>
+                          setForm({ ...form, reset_ssh_host_key: e.target.checked })
+                        }
+                        className="rounded border-slate-600 bg-surface-950 text-amber-500"
+                      />
+                      Reset pinned host key (re-trust on next SSH connection)
+                    </label>
+                  </div>
+                )}
+
+              <div className="flex flex-wrap items-center gap-6 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.always_wake}
+                    onChange={(e) => setForm({ ...form, always_wake: e.target.checked })}
+                    className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+                  />
+                  Always wake regardless of pre-outage state
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.nut_client_enabled}
+                    onChange={(e) => setForm({ ...form, nut_client_enabled: e.target.checked })}
+                    className="rounded border-slate-600 bg-surface-950 text-indigo-500"
+                  />
+                  Track as NUT Client
+                </label>
+                {form.nut_client_enabled && (
+                  <select
+                    value={form.nut_client_platform}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        nut_client_platform: e.target.value as NutClientPlatform,
+                      })
+                    }
+                    className="rounded-lg bg-surface-950 border border-slate-700 px-2.5 py-1 text-xs text-white"
+                  >
+                    <option value="linux_debian">Debian / Ubuntu / Proxmox</option>
+                    <option value="linux_rhel">RHEL / Rocky / Fedora</option>
+                    <option value="truenas">TrueNAS</option>
+                    <option value="synology">Synology DSM</option>
+                    <option value="windows">Windows</option>
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
 
           {arpMsg && (
             <div className="rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-sky-300">
@@ -1252,150 +1370,53 @@ export function HostsPage({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
-            <button
-              onClick={() => setModalOpen(false)}
-              className="px-4 py-2 rounded-lg bg-surface-800 text-sm text-slate-300"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleSaveHost}
-              disabled={savingHost}
-              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white disabled:opacity-50"
-            >
-              {savingHost ? "Saving..." : "Save Host"}
-            </button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* One-Button SSH/SFTP Deploy Modal */}
-      <Modal
-        open={deployHost !== null}
-        title={`One-Button SSH/SFTP Client Setup — ${deployHost?.name ?? ""}`}
-        onClose={() => setDeployHost(null)}
-      >
-        <div className="space-y-4">
-          <p className="text-xs text-slate-400">
-            Installs <code>nut-client</code> and uploads <code>nut.conf</code> +{" "}
-            <code>upsmon.conf</code> via SFTP pointing directly at WebNUT&apos;s Repeater stream (
-            <code>{deployHost?.virtual_ups_name || deployHost?.name}@webnut</code>).
-          </p>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-800">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Auth Method</label>
-              <select
-                value={sshForm.ssh_auth_type}
-                onChange={(e) =>
-                  setSshForm({
-                    ...sshForm,
-                    ssh_auth_type: e.target.value as "password" | "key",
-                  })
-                }
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
-              >
-                <option value="password">Password Authentication</option>
-                <option value="key">SSH Key Authentication</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">SSH Username</label>
-              <input
-                value={sshForm.ssh_username}
-                onChange={(e) => setSshForm({ ...sshForm, ssh_username: e.target.value })}
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-              />
-            </div>
-            {sshForm.ssh_auth_type === "password" && (
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">SSH Password</label>
-                <input
-                  type="password"
-                  value={sshForm.ssh_password}
-                  onChange={(e) => setSshForm({ ...sshForm, ssh_password: e.target.value })}
-                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-                />
-              </div>
-            )}
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">SSH Port</label>
-              <input
-                type="number"
-                value={sshForm.ssh_port}
-                onChange={(e) => setSshForm({ ...sshForm, ssh_port: Number(e.target.value) })}
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">
-                Sudo Password (if different)
-              </label>
-              <input
-                type="password"
-                value={sshForm.ssh_sudo_password}
-                onChange={(e) => setSshForm({ ...sshForm, ssh_sudo_password: e.target.value })}
-                placeholder="Same as SSH password if blank"
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-              />
-            </div>
-          </div>
-
-          <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={sshForm.save_credentials}
-              onChange={(e) => setSshForm({ ...sshForm, save_credentials: e.target.checked })}
-              className="rounded border-slate-600 bg-surface-950 text-indigo-500"
-            />
-            Save encrypted SSH credentials on this host (for SSH fallback shutdown)
-          </label>
-
-          {deployResult && (
-            <div
-              className={`rounded-xl border p-3 text-xs space-y-2 ${
-                deployResult.ok
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                  : "border-rose-500/40 bg-rose-500/10 text-rose-300"
-              }`}
-            >
-              <div className="font-semibold">
-                {deployResult.ok
-                  ? `Deployed cleanly (${deployResult.virtual_ups_name}@${deployResult.server_host}:${deployResult.nut_port})`
-                  : deployResult.error}
-              </div>
-              {deployResult.steps.length > 0 && (
-                <ul className="list-disc pl-5 space-y-0.5 text-slate-200 font-mono">
-                  {deployResult.steps.map((s, idx) => (
-                    <li key={idx}>{s}</li>
-                  ))}
-                </ul>
+              {editingId !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = hosts.find((h) => h.id === editingId) ?? null;
+                    setModalOpen(false);
+                    if (target) setConnectHost(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-medium text-emerald-300"
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  Connect Client
+                </button>
               )}
             </div>
-          )}
-
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
-            <button
-              onClick={() => setDeployHost(null)}
-              className="px-4 py-2 rounded-lg bg-surface-800 text-xs text-slate-300"
-            >
-              Close
-            </button>
-            <button
-              onClick={() => void handleRunSshDeploy()}
-              disabled={
-                deploying ||
-                !sshForm.ssh_username.trim() ||
-                (sshForm.ssh_auth_type === "password" && !sshForm.ssh_password.trim())
-              }
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white disabled:opacity-50"
-            >
-              {deploying ? "Deploying via SSH/SFTP..." : "Deploy NUT Client Now"}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-surface-800 text-sm text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSaveHost}
+                disabled={savingHost}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {savingHost ? "Saving..." : "Save Host"}
+              </button>
+            </div>
           </div>
         </div>
       </Modal>
+
+      {/* Unified Connect Client Modal (SSH Deploy + Manual Script/Config) */}
+      <ConnectHostModal
+        host={connectHost}
+        telemetry={telemetry}
+        onClose={() => setConnectHost(null)}
+        onOpenFullSetup={onOpenNutClientSetup}
+        onDeployed={async () => {
+          await onRefresh();
+          refreshClientsOverview();
+        }}
+      />
 
       {/* Individual Host & Bulk Test Run Modal */}
       <Modal

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { HowItWorksGuide } from "../components/HowItWorksGuide";
 import { Modal } from "../components/Modal";
 import type {
   HardwareScanResponse,
@@ -181,6 +182,7 @@ export function NutConfigPage({
     pollfreq: 15,
   });
   const [savingSnmp, setSavingSnmp] = useState(false);
+  const [showAdvancedSnmp, setShowAdvancedSnmp] = useState(false);
   const [snmpScanOpen, setSnmpScanOpen] = useState(false);
   const [snmpScanRange, setSnmpScanRange] = useState({
     start_ip: "192.168.1.1",
@@ -709,10 +711,10 @@ export function NutConfigPage({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-white tracking-tight">One-Page UPS Setup</h2>
+          <h2 className="text-2xl font-bold text-white tracking-tight">UPS Setup</h2>
           <p className="text-sm text-slate-400">
-            Configure USB/Serial, SNMP Network, or an Existing NUT Server — WebNUT repeats all
-            streams cleanly to your LAN clients
+            Connect USB, Serial, SNMP, or an External NUT Server — WebNUT serves client-ready
+            streams on port {repeater?.port ?? 3493}
           </p>
         </div>
         <button
@@ -723,6 +725,10 @@ export function NutConfigPage({
           Scan Hardware (USB &amp; Serial)
         </button>
       </div>
+
+      {!repeaterMode && (
+        <HowItWorksGuide storageKey="webnut_ups_guide_collapsed" focusArea="ups" />
+      )}
 
       {/* Services & Repeater Status Strip */}
       <div
@@ -735,7 +741,7 @@ export function NutConfigPage({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Radio className="h-4 w-4 text-indigo-400 shrink-0" />
-                <span className="font-mono text-sm font-semibold text-white">repeater</span>
+                <span className="font-mono text-sm font-semibold text-white">nut-server</span>
                 <span
                   className={`text-[11px] px-2 py-0.5 rounded border uppercase font-semibold ${
                     repeater?.running
@@ -749,9 +755,9 @@ export function NutConfigPage({
               <p className="text-[11px] text-slate-400 truncate mt-1" title={repeater?.error || ""}>
                 {repeater?.error
                   ? repeater.error
-                  : `${repeater?.mirrored_ups_count ?? 0} mirrored • ${
+                  : `${repeater?.mirrored_ups_count ?? 0} UPS(es) • ${
                       repeater?.virtual_ups_count ?? 0
-                    } virtual stream(s)`}
+                    } client stream(s)`}
               </p>
             </div>
           </div>
@@ -908,52 +914,69 @@ export function NutConfigPage({
         </div>
       )}
 
-      {/* One-Page UPS Connection Source Wizard */}
+      {/* UPS Connection Source Picker */}
       <div className="rounded-2xl border border-slate-800 bg-surface-900 p-5 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+        <div className="border-b border-slate-800 pb-4 space-y-3">
           <div>
-            <h3 className="text-base font-semibold text-white">UPS Connection Wizard</h3>
+            <h3 className="text-base font-semibold text-white">1. Choose How Your UPS Connects</h3>
             <p className="text-xs text-slate-400">
-              Choose how WebNUT connects to your UPS hardware
+              Select where WebNUT should read UPS status from
             </p>
           </div>
-          <div className="inline-flex flex-wrap rounded-lg bg-surface-950 border border-slate-800 p-1 gap-1">
+          <div className={`grid grid-cols-1 ${repeaterMode ? "sm:grid-cols-2" : "sm:grid-cols-3"} gap-3`}>
             <button
               type="button"
               onClick={() => setSourceTab("usb")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium ${
+              className={`text-left rounded-xl border p-3.5 transition-colors ${
                 sourceTab === "usb"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-white"
+                  ? "border-indigo-500 bg-indigo-600/15 text-white"
+                  : "border-slate-800 bg-surface-950/70 text-slate-300 hover:border-slate-700"
               }`}
             >
-              <Usb className="h-3.5 w-3.5" />
-              USB / Serial UPS
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <Usb className="h-4 w-4 text-indigo-400 shrink-0" />
+                USB / Serial UPS
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                UPS plugged directly into this server via USB or a USB-Serial adapter.
+              </p>
             </button>
+
             <button
               type="button"
               onClick={() => setSourceTab("snmp")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium ${
+              className={`text-left rounded-xl border p-3.5 transition-colors ${
                 sourceTab === "snmp"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-white"
+                  ? "border-indigo-500 bg-indigo-600/15 text-white"
+                  : "border-slate-800 bg-surface-950/70 text-slate-300 hover:border-slate-700"
               }`}
             >
-              <Network className="h-3.5 w-3.5" />
-              SNMP Network UPS
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <Network className="h-4 w-4 text-sky-400 shrink-0" />
+                SNMP Network UPS
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                UPS with a network management card (APC, Eaton, CyberPower, etc.).
+              </p>
             </button>
+
             {!repeaterMode && (
               <button
                 type="button"
                 onClick={() => setSourceTab("external")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium ${
+                className={`text-left rounded-xl border p-3.5 transition-colors ${
                   sourceTab === "external"
-                    ? "bg-indigo-600 text-white"
-                    : "text-slate-400 hover:text-white"
+                    ? "border-indigo-500 bg-indigo-600/15 text-white"
+                    : "border-slate-800 bg-surface-950/70 text-slate-300 hover:border-slate-700"
                 }`}
               >
-                <Globe className="h-3.5 w-3.5" />
-                Existing NUT Server (Repeater)
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Globe className="h-4 w-4 text-emerald-400 shrink-0" />
+                  External NUT Server
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Poll an existing NUT server running on another NAS or Raspberry Pi.
+                </p>
               </button>
             )}
           </div>
@@ -971,7 +994,7 @@ export function NutConfigPage({
               <p className="text-slate-500">
                 Active mode:{" "}
                 <span className="font-mono text-slate-300">
-                  {connForm.mode === "local" ? "Built-in Local NUT Server" : "External Repeater"}
+                  {connForm.mode === "local" ? "Built-in Local NUT Server" : "External NUT Server"}
                 </span>
               </p>
             </div>
@@ -1013,15 +1036,7 @@ export function NutConfigPage({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">UPS Name (ups.conf)</label>
-                <input
-                  value={snmpForm.name}
-                  onChange={(e) => setSnmpForm({ ...snmpForm, name: e.target.value })}
-                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-                />
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">UPS IP / Hostname</label>
                 <input
@@ -1046,20 +1061,6 @@ export function NutConfigPage({
                   <option value="v2c">SNMP v2c</option>
                   <option value="v1">SNMP v1</option>
                   <option value="v3">SNMP v3</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">MIB Profile</label>
-                <select
-                  value={snmpForm.mibs}
-                  onChange={(e) => setSnmpForm({ ...snmpForm, mibs: e.target.value })}
-                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-                >
-                  {SNMP_MIBS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
                 </select>
               </div>
 
@@ -1123,26 +1124,72 @@ export function NutConfigPage({
                   </div>
                 </>
               )}
+            </div>
 
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Poll Freq (sec)</label>
-                <input
-                  type="number"
-                  min={2}
-                  max={300}
-                  value={snmpForm.pollfreq}
-                  onChange={(e) => setSnmpForm({ ...snmpForm, pollfreq: Number(e.target.value) })}
-                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] text-slate-400 mb-1">Description</label>
-                <input
-                  value={snmpForm.desc}
-                  onChange={(e) => setSnmpForm({ ...snmpForm, desc: e.target.value })}
-                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
-                />
-              </div>
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedSnmp((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+              >
+                {showAdvancedSnmp ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+                Advanced SNMP Options (UPS Name, MIB Profile, Poll Frequency)
+              </button>
+              {showAdvancedSnmp && (
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl border border-slate-800 bg-surface-950/60 p-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      UPS Name (ups.conf)
+                    </label>
+                    <input
+                      value={snmpForm.name}
+                      onChange={(e) => setSnmpForm({ ...snmpForm, name: e.target.value })}
+                      className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">MIB Profile</label>
+                    <select
+                      value={snmpForm.mibs}
+                      onChange={(e) => setSnmpForm({ ...snmpForm, mibs: e.target.value })}
+                      className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+                    >
+                      {SNMP_MIBS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Poll Frequency (sec)
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={300}
+                      value={snmpForm.pollfreq}
+                      onChange={(e) =>
+                        setSnmpForm({ ...snmpForm, pollfreq: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Description</label>
+                    <input
+                      value={snmpForm.desc}
+                      onChange={(e) => setSnmpForm({ ...snmpForm, desc: e.target.value })}
+                      className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end">
@@ -1375,11 +1422,11 @@ export function NutConfigPage({
               <ShieldAlert className="h-4 w-4 text-amber-400" />
               <div>
                 <h3 className="text-sm font-semibold text-white">
-                  UPS Disconnection Policy &amp; Repeater Port
+                  WebNUT NUT Server (Port {policy.repeater_port}) &amp; UPS Disconnect Policy
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Control what clients do when USB/SNMP/UPS comms drop (e.g., keep services running
-                  for 10 minutes before shutting down)
+                  Control what clients do if WebNUT loses communication with the UPS (synced with
+                  Managed Hosts global defaults)
                 </p>
               </div>
             </div>
@@ -1396,7 +1443,7 @@ export function NutConfigPage({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                Default UPS Disconnect Behavior
+                If UPS Communication Is Lost
               </label>
               <select
                 value={policy.disconnect_policy}
@@ -1408,20 +1455,21 @@ export function NutConfigPage({
                 }
                 className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
               >
-                <option value="keep_running">Keep Services Running &amp; Alert Only</option>
+                <option value="keep_running">Keep hosts running &amp; alert only</option>
                 <option value="shutdown_after_grace">
-                  Keep Running for Grace Time, Then Shut Down
+                  Wait grace period, then shut down hosts
                 </option>
               </select>
             </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                Disconnect Grace Time (minutes)
+                Disconnect Grace Period (minutes)
               </label>
               <input
                 type="number"
                 min={0}
                 max={1440}
+                disabled={policy.disconnect_policy === "keep_running"}
                 value={Math.round(policy.disconnect_grace_sec / 60)}
                 onChange={(e) =>
                   setPolicy({
@@ -1429,12 +1477,12 @@ export function NutConfigPage({
                     disconnect_grace_sec: Math.max(0, Number(e.target.value)) * 60,
                   })
                 }
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white disabled:opacity-50"
               />
             </div>
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                Smart NUT Repeater Port
+                WebNUT Server Port (default 3493)
               </label>
               <input
                 type="number"
@@ -1453,7 +1501,7 @@ export function NutConfigPage({
                   onChange={(e) => setPolicy({ ...policy, repeater_enabled: e.target.checked })}
                   className="rounded border-slate-600 bg-surface-950 text-indigo-500"
                 />
-                Enable Smart NUT Repeater
+                Enable WebNUT NUT Server
               </label>
             </div>
           </div>

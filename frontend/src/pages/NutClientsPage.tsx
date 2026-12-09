@@ -4,6 +4,8 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Eye,
   EyeOff,
@@ -17,6 +19,8 @@ import {
   UserCheck,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { ClientSetupExplainer } from "../components/ClientSetupExplainer";
+import { RecordedConfigsPage } from "./RecordedConfigsPage";
 import { copyToClipboard } from "../utils/clipboard";
 import type {
   HostRecord,
@@ -36,7 +40,9 @@ interface NutClientsPageProps {
   onClearPreselectedHost: () => void;
   preselectedConfig: RecordedClientConfigSummary | null;
   onClearPreselectedConfig: () => void;
-  onOpenSavedConfigs: () => void;
+  subTab: "setup" | "saved";
+  onChangeSubTab: (tab: "setup" | "saved") => void;
+  onLoadRecordedConfig: (rec: RecordedClientConfigSummary) => void;
 }
 
 const PLATFORMS: { id: NutClientPlatform; label: string }[] = [
@@ -54,7 +60,9 @@ export function NutClientsPage({
   onClearPreselectedHost,
   preselectedConfig,
   onClearPreselectedConfig,
-  onOpenSavedConfigs,
+  subTab,
+  onChangeSubTab,
+  onLoadRecordedConfig,
 }: NutClientsPageProps) {
   const [overview, setOverview] = useState<NutClientsOverview | null>(null);
   const [selectedHostId, setSelectedHostId] = useState<string>("");
@@ -69,7 +77,9 @@ export function NutClientsPage({
     poll_freq: 5,
     deadtime: 15,
     shutdown_cmd: "/sbin/shutdown -h +0",
+    use_sudo: true,
   });
+  const [showAdvancedClient, setShowAdvancedClient] = useState(false);
   const [generated, setGenerated] = useState<NutClientConfigResponse | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
@@ -431,41 +441,60 @@ export function NutClientsPage({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            Client Setup &amp; Smart NUT Repeater
+            Client Setup &amp; WebNUT NUT Server
           </h2>
           <p className="text-sm text-slate-400">
-            All clients connect to WebNUT&apos;s Repeater stream so per-host shutdown &amp;
-            disconnect rules stream live from the UI
+            Connect servers and NAS devices to WebNUT&apos;s NUT server (port{" "}
+            <code>{overview?.nut_port ?? 3493}</code>) so shutdown &amp; disconnect rules stay managed
+            from this UI
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="inline-flex shrink-0 self-start sm:self-auto rounded-lg bg-surface-950 border border-slate-800 p-1">
           <button
-            onClick={onOpenSavedConfigs}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs font-medium text-sky-300"
+            type="button"
+            onClick={() => onChangeSubTab("setup")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+              subTab === "setup"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            Setup &amp; Live Clients
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeSubTab("saved")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+              subTab === "saved"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-white"
+            }`}
           >
             <FolderArchive className="h-3.5 w-3.5" />
             Saved Configs
           </button>
-          <button
-            onClick={() => void loadOverview()}
-            disabled={loadingOverview}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs font-medium text-slate-200"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingOverview ? "animate-spin" : ""}`} />
-            Refresh Clients
-          </button>
         </div>
       </div>
+
+      {subTab === "saved" ? (
+        <RecordedConfigsPage
+          onLoadInClientSetup={onLoadRecordedConfig}
+          onNavigateClientSetup={() => onChangeSubTab("setup")}
+        />
+      ) : (
+        <>
+          <ClientSetupExplainer />
 
       {/* Pipeline Bar */}
       <div className="rounded-2xl border border-slate-800 bg-surface-900 p-4">
         <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-3">
-          WebNUT Repeater &amp; Recovery Pipeline
+          How Power Protection Flows End-to-End
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-stretch auto-rows-fr text-xs">
           <div className="h-full flex flex-col justify-between rounded-xl bg-surface-950 border border-slate-800 p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-amber-300">1. Upstream UPS Event</span>
+              <span className="font-semibold text-amber-300">1. UPS Hardware</span>
               <ArrowRight className="h-3.5 w-3.5 text-slate-500 hidden md:block shrink-0" />
             </div>
             <div className="text-slate-400 mt-1.5">
@@ -474,7 +503,7 @@ export function NutClientsPage({
           </div>
           <div className="h-full flex flex-col justify-between rounded-xl bg-surface-950 border border-indigo-500/30 p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-indigo-300">2. Virtual UPS Stream</span>
+              <span className="font-semibold text-indigo-300">2. Client UPS Stream</span>
               <ArrowRight className="h-3.5 w-3.5 text-slate-500 hidden md:block shrink-0" />
             </div>
             <div className="text-slate-300 mt-1.5 font-mono">
@@ -487,15 +516,15 @@ export function NutClientsPage({
               <ArrowRight className="h-3.5 w-3.5 text-slate-500 hidden md:block shrink-0" />
             </div>
             <div className="text-slate-400 mt-1.5">
-              Streams OB LB FSD or holds grace timer per host
+              Triggers shutdown at each host&apos;s battery % or timer
             </div>
           </div>
           <div className="h-full flex flex-col justify-between rounded-xl bg-surface-950 border border-slate-800 p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-sky-300">4. Staged Battery WoL</span>
+              <span className="font-semibold text-sky-300">4. Staged Wake-on-LAN</span>
             </div>
             <div className="text-slate-400 mt-1.5">
-              Wakes each host at its own OL battery % threshold
+              Wakes each host in boot order once battery recovers
             </div>
           </div>
         </div>
@@ -516,14 +545,26 @@ export function NutClientsPage({
       {/* Live Clients + Quick User */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="rounded-2xl border border-slate-800 bg-surface-900 overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Link2 className="h-4 w-4 text-emerald-400" />
               <h3 className="text-sm font-semibold text-white">Live Connected NUT Clients</h3>
             </div>
-            <span className="text-xs font-mono text-slate-400">
-              {liveClientPairs.length} active
-            </span>
+            <div className="flex items-center gap-2.5">
+              <span className="text-xs font-mono text-slate-400">
+                {liveClientPairs.length} active
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadOverview()}
+                disabled={loadingOverview}
+                title="Refresh connected clients"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-[11px] font-medium text-slate-200 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingOverview ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
           </div>
           <div className="divide-y divide-slate-800/70">
             {liveClientPairs.map((c, idx) => (
@@ -549,7 +590,7 @@ export function NutClientsPage({
             ))}
             {liveClientPairs.length === 0 && (
               <div className="p-6 text-center text-xs text-slate-500">
-                No external `upsmon` clients connected to WebNUT Repeater yet.
+                No external <code>upsmon</code> clients connected to the WebNUT NUT Server yet.
               </div>
             )}
           </div>
@@ -762,7 +803,7 @@ export function NutClientsPage({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              Device Name (saved in registry)
+              Saved Label (Optional)
             </label>
             <input
               value={deviceName}
@@ -772,7 +813,7 @@ export function NutClientsPage({
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">WebNUT Repeater IP</label>
+            <label className="block text-xs text-slate-400 mb-1">WebNUT Server IP</label>
             <input
               value={form.server_host}
               onChange={(e) => setForm({ ...form, server_host: e.target.value })}
@@ -780,7 +821,7 @@ export function NutClientsPage({
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Repeater Port</label>
+            <label className="block text-xs text-slate-400 mb-1">WebNUT Server Port</label>
             <input
               type="number"
               value={form.nut_port}
@@ -789,7 +830,7 @@ export function NutClientsPage({
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Virtual / UPS Name</label>
+            <label className="block text-xs text-slate-400 mb-1">Client UPS Name</label>
             <input
               value={form.ups_name}
               onChange={(e) => setForm({ ...form, ups_name: e.target.value })}
@@ -797,7 +838,7 @@ export function NutClientsPage({
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Username</label>
+            <label className="block text-xs text-slate-400 mb-1">Monitor Username</label>
             <input
               value={form.username}
               onChange={(e) => setForm({ ...form, username: e.target.value })}
@@ -805,7 +846,7 @@ export function NutClientsPage({
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Password</label>
+            <label className="block text-xs text-slate-400 mb-1">Monitor Password</label>
             <input
               type="text"
               value={form.password}
@@ -814,16 +855,86 @@ export function NutClientsPage({
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono"
             />
           </div>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">FINALDELAY (sec)</label>
-            <input
-              type="number"
-              min={0}
-              value={form.final_delay}
-              onChange={(e) => setForm({ ...form, final_delay: Number(e.target.value) })}
-              className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
-            />
+        </div>
+
+        {(form.platform === "linux_debian" || form.platform === "linux_rhel") && (
+          <div className="rounded-xl border border-slate-800 bg-surface-950/70 px-3.5 py-2.5">
+            <label className="inline-flex items-start gap-2.5 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.use_sudo ?? true}
+                onChange={(e) => setForm({ ...form, use_sudo: e.target.checked })}
+                className="mt-0.5 rounded border-slate-600 bg-surface-950 text-indigo-500"
+              />
+              <span>
+                <strong>
+                  Use <code>sudo</code> in install script
+                </strong>
+                <span className="block text-[11px] text-slate-400">
+                  Turn off for Proxmox VE or root shells where <code>sudo</code> is not installed.
+                </span>
+              </span>
+            </label>
           </div>
+        )}
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowAdvancedClient(!showAdvancedClient)}
+            className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"
+          >
+            {showAdvancedClient ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            Advanced Client Options (Final Shutdown Delay, Polling, Shutdown Command)
+          </button>
+          {showAdvancedClient && (
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl border border-slate-800 bg-surface-950/60 p-3.5">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Final Shutdown Delay (sec)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.final_delay}
+                  onChange={(e) => setForm({ ...form, final_delay: Number(e.target.value) })}
+                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Poll Interval (sec)</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={form.poll_freq}
+                  onChange={(e) => setForm({ ...form, poll_freq: Number(e.target.value) })}
+                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Deadtime (sec)</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={form.deadtime}
+                  onChange={(e) => setForm({ ...form, deadtime: Number(e.target.value) })}
+                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Shutdown Command</label>
+                <input
+                  value={form.shutdown_cmd}
+                  onChange={(e) => setForm({ ...form, shutdown_cmd: e.target.value })}
+                  className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm font-mono text-white"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end">
@@ -997,6 +1108,8 @@ export function NutClientsPage({
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

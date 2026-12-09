@@ -516,6 +516,7 @@ export interface NutClientConfigRequest {
   host_id?: number | null;
   device_name?: string;
   save_record?: boolean;
+  use_sudo?: boolean;
 }
 
 export interface GeneratedConfigFile {

@@ -10,7 +10,6 @@ import {
   Edit2,
   FileText,
   FlaskConical,
-  FolderArchive,
   LayoutGrid,
   Link2,
   Lock,
@@ -107,7 +106,7 @@ const MAIN_NAV_GROUPS: NavGroup[] = [
     tabs: [
       { id: "nut", label: "UPS Setup", icon: Settings2 },
       { id: "control", label: "UPS Control", icon: Sliders },
-      { id: "repeaters", label: "Repeaters", icon: Radio },
+      { id: "repeaters", label: "Remote Nodes", icon: Radio },
     ],
   },
   {
@@ -118,7 +117,6 @@ const MAIN_NAV_GROUPS: NavGroup[] = [
     tabs: [
       { id: "hosts", label: "Managed Hosts", icon: Server },
       { id: "clients", label: "Client Setup", icon: Link2 },
-      { id: "recorded_configs", label: "Saved Configs", icon: FolderArchive },
       { id: "drills", label: "Flow Drills", icon: FlaskConical },
     ],
   },

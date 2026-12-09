@@ -629,6 +629,7 @@ class NutClientConfigRequest(BaseModel):
     host_id: int | None = None
     device_name: str = Field(default="", max_length=100)
     save_record: bool = True
+    use_sudo: bool = True
 
     @field_validator("shutdown_cmd")
     @classmethod

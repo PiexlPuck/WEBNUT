@@ -36,9 +36,6 @@ const NutClientsPage = lazy(() =>
 const NutConfigPage = lazy(() =>
   import("./pages/NutConfigPage").then((m) => ({ default: m.NutConfigPage }))
 );
-const RecordedConfigsPage = lazy(() =>
-  import("./pages/RecordedConfigsPage").then((m) => ({ default: m.RecordedConfigsPage }))
-);
 const RepeaterLinkPage = lazy(() =>
   import("./pages/RepeaterLinkPage").then((m) => ({ default: m.RepeaterLinkPage }))
 );
@@ -60,6 +57,7 @@ export function App() {
   );
   const [selectedRecordedConfig, setSelectedRecordedConfig] =
     useState<RecordedClientConfigSummary | null>(null);
+  const [clientsSubTab, setClientsSubTab] = useState<"setup" | "saved">("setup");
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardMinimized, setWizardMinimized] = useState(false);
   const [wizardAutoChecked, setWizardAutoChecked] = useState(false);
@@ -132,15 +130,19 @@ export function App() {
       ? "repeater_link"
       : activeTab === "ip_checker" && !ipCheckerAvailable
       ? "hosts"
+      : activeTab === "recorded_configs"
+      ? "clients"
       : activeTab;
 
   const openNutClientSetup = (hostId: number) => {
     setClientSetupHostId(hostId);
+    setClientsSubTab("setup");
     setActiveTab("clients");
   };
 
   const handleLoadRecordedConfig = (rec: RecordedClientConfigSummary) => {
     setSelectedRecordedConfig(rec);
+    setClientsSubTab("setup");
     setActiveTab("clients");
   };
 
@@ -271,13 +273,9 @@ export function App() {
               onClearPreselectedHost={() => setClientSetupHostId(null)}
               preselectedConfig={selectedRecordedConfig}
               onClearPreselectedConfig={() => setSelectedRecordedConfig(null)}
-              onOpenSavedConfigs={() => setActiveTab("recorded_configs")}
-            />
-          )}
-          {effectiveTab === "recorded_configs" && (
-            <RecordedConfigsPage
-              onLoadInClientSetup={handleLoadRecordedConfig}
-              onNavigateClientSetup={() => setActiveTab("clients")}
+              subTab={clientsSubTab}
+              onChangeSubTab={setClientsSubTab}
+              onLoadRecordedConfig={handleLoadRecordedConfig}
             />
           )}
           {effectiveTab === "integrations" && (

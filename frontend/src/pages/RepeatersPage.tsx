@@ -214,10 +214,10 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
             <Radio className="h-6 w-6 text-indigo-400" />
-            Repeater Nodes
+            Remote Nodes (Repeaters)
           </h2>
           <p className="text-sm text-slate-400 mt-1">
-            Pair remote Docker WEBNUT Repeaters to stream USB, Serial, and SNMP UPSes into Main WebNUT
+            Pair remote Docker WebNUT nodes (`WEBNUT_ROLE=repeater`) to monitor distant USB/SNMP UPSes or relay Wake-on-LAN across VLANs
           </p>
         </div>
         <div className="flex items-center gap-2">

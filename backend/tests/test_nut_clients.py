@@ -298,4 +298,60 @@ async def test_recorded_client_configs_store_and_endpoints(db, event_log, tmp_pa
         assert client.delete(f"/api/nut/clients/configs/{rec_id}").status_code == 200
         assert client.get("/api/nut/clients/configs").json() == []
 
+        # Generating with use_sudo=False via API omits sudo from one-liner
+        no_sudo_res = client.post(
+            "/api/nut/clients/generate",
+            json={
+                "platform": "linux_debian",
+                "server_host": "192.168.1.250",
+                "nut_port": 3493,
+                "ups_name": "proxmox_1",
+                "username": "monuser",
+                "password": "RecordedConfigPassword!1",
+                "save_record": False,
+                "use_sudo": False,
+            },
+        )
+        assert no_sudo_res.status_code == 200
+        no_sudo_body = no_sudo_res.json()
+        assert no_sudo_body["one_liner"] is not None
+        assert "sudo " not in no_sudo_body["one_liner"]
+        assert no_sudo_body["one_liner"].startswith("apt-get update && apt-get install -y nut-client")
+
+
+@pytest.mark.parametrize("platform", ["linux_debian", "linux_rhel"])
+def test_generate_client_config_use_sudo_toggle(platform) -> None:
+    with_sudo = generate_client_config(
+        NutClientConfigRequest(
+            platform=platform,
+            server_host="192.168.1.10",
+            nut_port=3493,
+            ups_name="pve1",
+            username="monuser",
+            password="secret-password",
+            use_sudo=True,
+        )
+    )
+    assert with_sudo.one_liner is not None
+    assert "sudo " in with_sudo.one_liner
+
+    without_sudo = generate_client_config(
+        NutClientConfigRequest(
+            platform=platform,
+            server_host="192.168.1.10",
+            nut_port=3493,
+            ups_name="pve1",
+            username="monuser",
+            password="secret-password",
+            use_sudo=False,
+        )
+    )
+    assert without_sudo.one_liner is not None
+    assert "sudo " not in without_sudo.one_liner
+    assert without_sudo.files == with_sudo.files
+    assert any("root shell" in n for n in without_sudo.notes)
+    if platform == "linux_rhel":
+        assert all("sudo " not in n for n in without_sudo.notes)
+
+
 

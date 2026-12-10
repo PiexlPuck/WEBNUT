@@ -152,6 +152,7 @@ export function NutConfigPage({
   const [renameTarget, setRenameTarget] = useState<UpsConfData["ups_list"][number] | null>(null);
   const [renameForm, setRenameForm] = useState({ name: "", desc: "" });
   const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<{ msg: string; stderr?: string } | null>(null);
 
   // External NUT Server form
   const [connForm, setConnForm] = useState<NutConnectionConfigPayload>({
@@ -550,6 +551,7 @@ export function NutConfigPage({
   const openRenameUpsModal = (ups: UpsConfData["ups_list"][number]) => {
     setRenameTarget(ups);
     setRenameForm({ name: ups.name, desc: ups.desc || "" });
+    setRenameError(null);
   };
 
   const handleSaveRenameUps = async () => {
@@ -557,6 +559,7 @@ export function NutConfigPage({
     const cleanName = sanitizeUpsId(renameForm.name, renameTarget.name);
     setRenaming(true);
     setFeedback(null);
+    setRenameError(null);
     try {
       const loaded = await api.getNutConfig<UpsConfData>("ups.conf");
       const current = loaded.parsed;
@@ -564,7 +567,9 @@ export function NutConfigPage({
         (u) => u.name === cleanName && u.name !== renameTarget.name
       );
       if (duplicate) {
-        setFeedback({ ok: false, msg: `A UPS named '${cleanName}' already exists.` });
+        const msg = `A UPS named '${cleanName}' already exists.`;
+        setRenameError({ msg });
+        setFeedback({ ok: false, msg });
         return;
       }
       const next: UpsConfData = {
@@ -583,18 +588,20 @@ export function NutConfigPage({
         setRawPreview(saved.raw);
       }
       setRenameTarget(null);
+      setRenameError(null);
       setFeedback({ ok: true, msg: `Renamed UPS to '${cleanName}'.` });
       await loadTopState();
       await onRefresh();
     } catch (err) {
       if (err instanceof ApiError && typeof err.detail === "object" && err.detail !== null) {
         const d = err.detail as { message?: string; stderr?: string };
-        setFeedback({ ok: false, msg: d.message || err.message, stderr: d.stderr });
+        const msg = d.message || err.message;
+        setRenameError({ msg, stderr: d.stderr });
+        setFeedback({ ok: false, msg, stderr: d.stderr });
       } else {
-        setFeedback({
-          ok: false,
-          msg: err instanceof Error ? err.message : "Failed to rename UPS",
-        });
+        const msg = err instanceof Error ? err.message : "Failed to rename UPS";
+        setRenameError({ msg });
+        setFeedback({ ok: false, msg });
       }
     } finally {
       setRenaming(false);
@@ -1986,13 +1993,16 @@ export function NutConfigPage({
       <Modal
         open={renameTarget !== null}
         title={renameTarget ? `Rename UPS — ${renameTarget.name}` : "Rename UPS"}
-        onClose={() => setRenameTarget(null)}
+        onClose={() => {
+          setRenameTarget(null);
+          setRenameError(null);
+        }}
         maxWidth="max-w-md"
       >
         <div className="space-y-4">
           <div>
             <label className="block text-xs text-slate-400 mb-1">
-              UPS Stream Name (ID in ups.conf &amp; Repeater)
+              UPS Name (ID in ups.conf &amp; WebNUT Server)
             </label>
             <input
               value={renameForm.name}
@@ -2013,10 +2023,26 @@ export function NutConfigPage({
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
             />
           </div>
+          {renameError && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200 space-y-2">
+              <div className="flex items-center gap-2 font-medium text-rose-300">
+                <AlertOctagon className="h-4 w-4 shrink-0" />
+                <span>{renameError.msg}</span>
+              </div>
+              {renameError.stderr && (
+                <pre className="p-2.5 rounded-lg bg-surface-950 border border-rose-500/30 text-[11px] font-mono text-rose-200 overflow-x-auto whitespace-pre-wrap">
+                  {renameError.stderr}
+                </pre>
+              )}
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
             <button
               type="button"
-              onClick={() => setRenameTarget(null)}
+              onClick={() => {
+                setRenameTarget(null);
+                setRenameError(null);
+              }}
               className="px-4 py-2 rounded-lg bg-surface-800 text-xs text-slate-300"
             >
               Cancel

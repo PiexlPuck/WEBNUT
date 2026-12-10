@@ -306,64 +306,64 @@ export function Layout({
     <div className="min-h-screen bg-surface-950 text-slate-100 flex flex-col lg:flex-row">
       {/* Sidebar */}
       <aside className="w-full lg:w-64 lg:sticky lg:top-0 lg:h-screen bg-surface-900 border-b lg:border-b-0 lg:border-r border-slate-800/80 flex flex-col shrink-0">
-        <div className="px-4 py-4 border-b border-slate-800/80 flex items-center justify-between gap-2 min-w-0 overflow-hidden">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="h-9 w-9 shrink-0 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
-              <Zap className="h-5 w-5" />
+        <div className="px-4 py-3.5 border-b border-slate-800/80 space-y-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-8 w-8 shrink-0 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
+              <Zap className="h-4 w-4" />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <h1
-                  title={instanceName || "WebNUT"}
-                  className="text-base font-bold tracking-tight text-white truncate"
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <h1
+                title={instanceName || "WebNUT"}
+                className="text-sm font-bold tracking-tight text-white leading-snug break-words"
+              >
+                {instanceName || "WebNUT"}
+              </h1>
+              {onRenameInstance && (
+                <button
+                  type="button"
+                  onClick={handleOpenRename}
+                  title="Rename this WebNUT instance"
+                  className="p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-surface-800 shrink-0"
                 >
-                  {instanceName || "WebNUT"}
-                </h1>
-                {onRenameInstance && (
-                  <button
-                    type="button"
-                    onClick={handleOpenRename}
-                    title="Rename this WebNUT instance"
-                    className="p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-surface-800 shrink-0"
-                  >
-                    <Edit2 className="h-3 w-3" />
-                  </button>
-                )}
-                {role === "repeater" && (
-                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                    Repeater
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                {role === "repeater" ? "Remote UPS Repeater Node" : "UPS & Power Orchestrator"}
-              </p>
+                  <Edit2 className="h-3 w-3" />
+                </button>
+              )}
+              {role === "repeater" && (
+                <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                  Repeater
+                </span>
+              )}
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => {
-                setBannerDismissed(false);
-                void onCheckUpdates();
-              }}
-              disabled={checkingUpdates}
-              title="Check for WebNUT updates"
-              className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
-              <span>v{versionStatus?.current_version ?? "3.0.0"}</span>
-            </button>
-            <span
-              title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
-              className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border ${
-                wsConnected
-                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                  : "bg-rose-500/10 text-rose-400 border-rose-500/30"
-              }`}
-            >
-              {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              {wsConnected ? "Live" : "Off"}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] text-slate-400 leading-tight">
+              {role === "repeater" ? "Remote UPS Repeater Node" : "UPS & Power Orchestrator"}
+            </p>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => {
+                  setBannerDismissed(false);
+                  void onCheckUpdates();
+                }}
+                disabled={checkingUpdates}
+                title="Check for WebNUT updates"
+                className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] text-slate-300 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />
+                <span>v{versionStatus?.current_version ?? "3.1.0"}</span>
+              </button>
+              <span
+                title={wsConnected ? "Live WebSocket Connected" : "Reconnecting..."}
+                className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border ${
+                  wsConnected
+                    ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                    : "bg-rose-500/10 text-rose-400 border-rose-500/30"
+                }`}
+              >
+                {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                {wsConnected ? "Live" : "Off"}
+              </span>
+            </div>
           </div>
         </div>
 

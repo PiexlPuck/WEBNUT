@@ -185,3 +185,28 @@ async def test_atomic_save_and_rollback_on_daemon_failure(tmp_path: Path, event_
     # Backup file must exist
     backups = list((nut_dir / ".backups").rglob("ups.conf"))
     assert len(backups) == 1
+
+
+def test_merge_masked_secrets_preserves_snmp_secrets_on_ups_rename() -> None:
+    raw = """
+[snmp_ups]
+  driver = snmp-ups
+  port = 192.168.0.86
+  desc = "SNMP Network UPS"
+  snmp_version = v3
+  community = public_secret
+  authPassword = auth_secret_pw
+  privPassword = priv_secret_pw
+"""
+    masked = parse_ups_conf(raw, mask_secrets=True)
+    incoming = masked.model_dump()
+    # Simulate renaming the UPS section while sensitive directives remain masked
+    incoming["ups_list"][0]["name"] = "rack_apc"
+    incoming["ups_list"][0]["desc"] = "Rack APC"
+
+    merged = merge_masked_secrets("ups.conf", incoming, raw)
+    dirs = {d["key"]: d["value"] for d in merged["ups_list"][0]["directives"]}
+    assert dirs["community"] == "public_secret"
+    assert dirs["authPassword"] == "auth_secret_pw"
+    assert dirs["privPassword"] == "priv_secret_pw"
+

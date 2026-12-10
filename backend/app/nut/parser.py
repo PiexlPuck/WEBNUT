@@ -543,22 +543,37 @@ def merge_masked_secrets(
         merged["global_directives"] = new_globals
 
         ups_dir_map: dict[tuple[str, str], str] = {}
-        for u in existing_ups.ups_list:
+        ups_driver_port_map: dict[tuple[str, str, str], str] = {}
+        ups_index_map: dict[tuple[int, str, str], str] = {}
+        for idx, u in enumerate(existing_ups.ups_list):
+            drv_low = u.driver.strip().lower()
+            port_str = u.port.strip()
             for d in u.directives:
                 k_low = d.key.strip().lower()
                 if k_low in _SENSITIVE_UPS_DIRECTIVES:
                     ups_dir_map[(u.name, k_low)] = d.value
+                    ups_driver_port_map[(drv_low, port_str, k_low)] = d.value
+                    ups_index_map[(idx, drv_low, k_low)] = d.value
 
+        incoming_ups_list = merged.get("ups_list", [])
+        same_count = len(incoming_ups_list) == len(existing_ups.ups_list)
         new_ups_list = []
-        for u in merged.get("ups_list", []):
+        for idx, u in enumerate(incoming_ups_list):
             u_copy = dict(u)
             uname = str(u_copy.get("name") or "")
+            drv_low = str(u_copy.get("driver") or "").strip().lower()
+            port_str = str(u_copy.get("port") or "").strip()
             new_dirs = []
             for d in u_copy.get("directives", []):
                 d_copy = dict(d)
                 k_low = str(d_copy.get("key") or "").strip().lower()
                 if k_low in _SENSITIVE_UPS_DIRECTIVES and d_copy.get("value") == SECRET_MASK:
-                    d_copy["value"] = ups_dir_map.get((uname, k_low), "")
+                    resolved = ups_dir_map.get((uname, k_low))
+                    if resolved is None:
+                        resolved = ups_driver_port_map.get((drv_low, port_str, k_low))
+                    if resolved is None and same_count:
+                        resolved = ups_index_map.get((idx, drv_low, k_low))
+                    d_copy["value"] = resolved if resolved is not None else ""
                 new_dirs.append(d_copy)
             u_copy["directives"] = new_dirs
             new_ups_list.append(u_copy)

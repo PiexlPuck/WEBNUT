@@ -90,6 +90,136 @@ run_root() {
   fi
 }
 
+DOCKER_USE_ROOT=0
+
+run_docker() {
+  if [ "$DOCKER_USE_ROOT" -eq 1 ]; then
+    run_root docker "$@"
+  else
+    docker "$@"
+  fi
+}
+
+detect_pkg_mgr() {
+  if command -v apt-get >/dev/null 2>&1; then
+    echo "apt"
+  elif command -v dnf >/dev/null 2>&1; then
+    echo "dnf"
+  elif command -v yum >/dev/null 2>&1; then
+    echo "yum"
+  else
+    echo ""
+  fi
+}
+
+install_host_packages() {
+  local pkg_mgr
+  pkg_mgr="$(detect_pkg_mgr)"
+  case "$pkg_mgr" in
+    apt)
+      run_root apt-get update
+      run_root apt-get install -y "$@"
+      ;;
+    dnf)
+      run_root dnf install -y "$@"
+      ;;
+    yum)
+      run_root yum install -y "$@"
+      ;;
+    *)
+      echo "Error: no supported package manager (apt-get/dnf/yum) found to install: $*" >&2
+      return 1
+      ;;
+  esac
+}
+
+ensure_prerequisites() {
+  local pkg_mgr
+  pkg_mgr="$(detect_pkg_mgr)"
+
+  # 1. Check basic CLI tools (git, curl)
+  local missing_pkgs=()
+  command -v git >/dev/null 2>&1 || missing_pkgs+=("git")
+  command -v curl >/dev/null 2>&1 || missing_pkgs+=("curl")
+
+  if [ "${#missing_pkgs[@]}" -gt 0 ]; then
+    echo "Missing required tool(s): ${missing_pkgs[*]}"
+    if [ -n "$pkg_mgr" ] && [ "$AUTO_UPDATE" -eq 0 ]; then
+      local install_basic=""
+      read_tty "Install ${missing_pkgs[*]} now via ${pkg_mgr}? [Y/n]: " install_basic
+      if [ "${install_basic:-Y}" != "n" ] && [ "${install_basic:-Y}" != "N" ]; then
+        install_host_packages "${missing_pkgs[@]}"
+      fi
+    fi
+    for cmd in "${missing_pkgs[@]}"; do
+      require_cmd "$cmd"
+    done
+  fi
+
+  # 2. Check Docker Engine
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker is not installed."
+    if [ "$AUTO_UPDATE" -eq 0 ]; then
+      local install_docker=""
+      read_tty "Install Docker Engine & Compose plugin via https://get.docker.com now? [Y/n]: " install_docker
+      if [ "${install_docker:-Y}" != "n" ] && [ "${install_docker:-Y}" != "N" ]; then
+        curl -fsSL https://get.docker.com | run_root sh
+        if command -v systemctl >/dev/null 2>&1; then
+          run_root systemctl enable --now docker 2>/dev/null || true
+        fi
+        if [ "$(id -u)" -ne 0 ] && [ -n "${USER:-}" ]; then
+          run_root usermod -aG docker "$USER" 2>/dev/null || true
+          echo "Added '$USER' to the 'docker' group (takes effect on next login; using elevated privileges for this run)."
+          DOCKER_USE_ROOT=1
+        fi
+      fi
+    fi
+    require_cmd docker
+  fi
+
+  # 3. Check Docker daemon is running & accessible
+  if ! run_docker info >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet docker 2>/dev/null; then
+      echo "Docker daemon is not running. Starting docker.service..."
+      run_root systemctl enable --now docker 2>/dev/null || true
+      for _ in $(seq 1 5); do
+        if docker info >/dev/null 2>&1 || run_root docker info >/dev/null 2>&1; then
+          break
+        fi
+        sleep 1
+      done
+    fi
+
+    if ! docker info >/dev/null 2>&1; then
+      if [ "$(id -u)" -ne 0 ] && run_root docker info >/dev/null 2>&1; then
+        DOCKER_USE_ROOT=1
+        echo "Note: Using elevated privileges for Docker during this run."
+        echo "      To run Docker without sudo later, run: sudo usermod -aG docker \"\$USER\" (then re-login)."
+      else
+        echo "Error: Docker daemon is not running or /var/run/docker.sock is not accessible." >&2
+        echo "Start Docker (e.g. 'sudo systemctl start docker') or check Docker permissions and re-run." >&2
+        exit 1
+      fi
+    fi
+  fi
+
+  # 4. Check Docker Compose v2 plugin
+  if ! run_docker compose version >/dev/null 2>&1; then
+    echo "Docker Compose v2 plugin ('docker compose') is missing."
+    if [ -n "$pkg_mgr" ] && [ "$AUTO_UPDATE" -eq 0 ]; then
+      local install_compose=""
+      read_tty "Install 'docker-compose-plugin' now via ${pkg_mgr}? [Y/n]: " install_compose
+      if [ "${install_compose:-Y}" != "n" ] && [ "${install_compose:-Y}" != "N" ]; then
+        install_host_packages docker-compose-plugin
+      fi
+    fi
+    if ! run_docker compose version >/dev/null 2>&1; then
+      echo "Error: Docker Compose v2 plugin ('docker compose') is required." >&2
+      exit 1
+    fi
+  fi
+}
+
 detect_timezone() {
   if command -v timedatectl >/dev/null 2>&1; then
     local tz
@@ -470,7 +600,7 @@ complete_nut_migration() {
   echo "--- Step 3: Activating NUT inside WEBNUT ---"
   set_env_var "WEBNUT_NUT_ACTIVE" "true" ".env"
   set_env_var "WEBNUT_IP_CHECKER_ENABLED" "false" ".env"
-  docker compose up -d
+  run_docker compose up -d
 
   echo "Waiting for WEBNUT API on port ${web_port_val}..."
   local health_ok=0
@@ -510,12 +640,7 @@ echo "  WEBNUT — Unified NUT & WOLNUT Web Manager Installer"
 echo "=========================================================="
 echo ""
 
-require_cmd git
-require_cmd docker
-if ! docker compose version >/dev/null 2>&1; then
-  echo "Error: Docker Compose v2 plugin ('docker compose') is required." >&2
-  exit 1
-fi
+ensure_prerequisites
 
 # Locate existing installation or choose target directory
 INSTALL_DIR=""
@@ -695,7 +820,7 @@ fi
 
 echo ""
 echo "--- Building & Starting WEBNUT ---"
-docker compose up -d --build
+run_docker compose up -d --build
 
 echo "Waiting for WEBNUT API on port ${WEB_PORT_VAL}..."
 HEALTH_OK=0

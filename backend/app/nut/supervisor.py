@@ -52,11 +52,18 @@ class NutSupervisor:
         nut_dir: Path = Path("/etc/nut"),
         run_dirs: tuple[Path, ...] = (Path("/run/nut"), Path("/var/run/nut")),
         usb_bus_root: Path = Path("/dev/bus/usb"),
+        sys_usb_root: Path | None = None,
     ) -> None:
         self.supervisor_conf = supervisor_conf
         self.nut_dir = nut_dir
         self.run_dirs = run_dirs
         self.usb_bus_root = usb_bus_root
+        if sys_usb_root is not None:
+            self.sys_usb_root: Path | None = sys_usb_root
+        elif usb_bus_root == Path("/dev/bus/usb"):
+            self.sys_usb_root = Path("/sys/bus/usb/devices")
+        else:
+            self.sys_usb_root = None
 
     async def _run(self, *args: str, timeout: float = 15.0) -> tuple[int, str, str]:
         exe = shutil.which(args[0])
@@ -265,13 +272,22 @@ class NutSupervisor:
                 "docker compose up -d --force-recreate"
             )
         else:
+            sysfs_missing = False
+            if self.sys_usb_root is not None:
+                try:
+                    sysfs_missing = (not self.sys_usb_root.is_dir()) or (
+                        not any(self.sys_usb_root.iterdir())
+                    )
+                except OSError:
+                    sysfs_missing = True
+
             rw_count = 0
             unmapped_or_ro = 0
             for n in nodes:
                 try:
                     st = n.stat()
                     has_write_bit = bool(st.st_mode & 0o222)
-                    is_unmapped = st.st_uid == 65534 or st.st_gid == 65534
+                    is_unmapped = st.st_uid == 65534 and st.st_gid == 65534
                     can_rw = os.access(n, os.R_OK | os.W_OK) and has_write_bit and not is_unmapped
                     if can_rw:
                         rw_count += 1
@@ -280,12 +296,14 @@ class NutSupervisor:
                 except OSError:
                     unmapped_or_ro += 1
 
-            if unmapped_or_ro > 0 and rw_count == 0:
+            if sysfs_missing or (unmapped_or_ro > 0 and rw_count == 0):
                 hint = (
                     f"[USB Passthrough Hint] Container sees {len(nodes)} node(s) in /dev/bus/usb, "
-                    "but they are read-only or userns-unmapped (uid=65534 / missing write access). "
-                    "Re-run './scripts/install.sh --update' on the Docker host to install scoped "
-                    "0660 USB UPS udev rules for Docker's mapped GID and recreate the container."
+                    "but they are read-only or userns-unmapped (or /sys/bus/usb is hidden by Docker "
+                    "userns-remap + host networking). Ensure docker-compose.yml sets "
+                    "'userns_mode: \"${WEBNUT_USERNS_MODE-host}\"' (or run './scripts/install.sh --update' "
+                    "on the Docker host for scoped 0660 USB UPS udev rules on rootless Docker) and recreate "
+                    "the container."
                 )
             else:
                 hint = (

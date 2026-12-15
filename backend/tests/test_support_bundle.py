@@ -37,7 +37,7 @@ def test_usb_driver_failure_appends_passthrough_hint(tmp_path: Path) -> None:
     assert "Container sees 1 node(s) in /dev/bus/usb" in hinted_pop
     assert "force-recreate" in hinted_pop
 
-    # Read-only USB node triggers userns / udev hint
+    # Read-only USB node OR missing /sys/bus/usb triggers userns / udev hint
     ro_usb = tmp_path / "ro_usb"
     ro_bus1 = ro_usb / "001"
     ro_bus1.mkdir(parents=True)
@@ -47,8 +47,16 @@ def test_usb_driver_failure_appends_passthrough_hint(tmp_path: Path) -> None:
     sup_ro = NutSupervisor(usb_bus_root=ro_usb)
     hinted_ro = sup_ro._append_usb_driver_hint("libusb1: Could not open any HID devices: no USB buses found")
     assert "read-only or userns-unmapped" in hinted_ro
+    assert "userns_mode" in hinted_ro
     assert "install.sh --update" in hinted_ro
     assert "0660" in hinted_ro
+
+    sup_no_sysfs = NutSupervisor(usb_bus_root=populated_usb, sys_usb_root=tmp_path / "missing_sysfs")
+    hinted_no_sysfs = sup_no_sysfs._append_usb_driver_hint(
+        "libusb1: Could not open any HID devices: no USB buses found"
+    )
+    assert "userns_mode" in hinted_no_sysfs
+    assert "/sys/bus/usb is hidden" in hinted_no_sysfs
 
     # Non-USB error passes through untouched
     other = "snmp-ups: unknown MIB profile"

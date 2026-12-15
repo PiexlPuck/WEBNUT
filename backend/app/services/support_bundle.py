@@ -11,6 +11,7 @@ import platform
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -261,12 +262,29 @@ def _format_dir_listing(root: Path, recursive_one_level: bool = False) -> str:
                         if os.access(child, os.R_OK | os.W_OK)
                         else ("r-" if os.access(child, os.R_OK) else "--")
                     )
+                    extra = ""
+                    if stat.S_ISCHR(cst.st_mode):
+                        extra = f" {_probe_chr_open(child)}"
                     lines.append(
-                        f"    {child}  mode={cmode} uid={cst.st_uid} gid={cst.st_gid} access={crw}"
+                        f"    {child}  mode={cmode} uid={cst.st_uid} gid={cst.st_gid} access={crw}{extra}"
                     )
         except OSError as exc:
             lines.append(f"  {item}: [stat error: {exc}]")
     return "\n".join(lines)
+
+
+def _probe_chr_open(path: Path) -> str:
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    results: list[str] = []
+    for label, flags in (("open_ro", os.O_RDONLY | nonblock), ("open_rw", os.O_RDWR | nonblock)):
+        try:
+            fd = os.open(path, flags)
+            os.close(fd)
+            results.append(f"{label}=ok")
+        except OSError as exc:
+            err_name = exc.strerror or str(exc)
+            results.append(f"{label}=errno_{exc.errno}({err_name})")
+    return " ".join(results)
 
 
 def _read_proc_capabilities() -> str:
@@ -280,6 +298,18 @@ def _read_proc_capabilities() -> str:
                 keep.append(line)
     except OSError as exc:
         return f"[error reading /proc/self/status: {exc}]"
+    for map_name in ("uid_map", "gid_map"):
+        mp = Path(f"/proc/self/{map_name}")
+        if mp.is_file():
+            try:
+                raw_map = " | ".join(
+                    " ".join(ln.split())
+                    for ln in mp.read_text(encoding="utf-8", errors="replace").splitlines()
+                    if ln.strip()
+                )
+                keep.append(f"{map_name}: {raw_map or '[empty]'}")
+            except OSError as exc:
+                keep.append(f"{map_name}: [error: {exc}]")
     return "\n".join(keep) if keep else "[no capability fields]"
 
 
@@ -287,6 +317,9 @@ async def _collect_usb_hardware_diag(nut_dir: Path) -> str:
     sections: list[str] = []
     sections.append("=== Process Identity & Capabilities ===")
     sections.append(_read_proc_capabilities())
+
+    sections.append("\n=== /sys/bus/usb/devices ===")
+    sections.append(_format_dir_listing(Path("/sys/bus/usb/devices")))
 
     sections.append("\n=== /dev/bus/usb Tree & Access ===")
     sections.append(_format_dir_listing(Path("/dev/bus/usb"), recursive_one_level=True))

@@ -222,6 +222,22 @@ ensure_prerequisites() {
 
 UDEV_UPDATED=0
 
+detect_docker_userns_mode() {
+  local sec_opts="" def_rt=""
+  sec_opts="$(run_docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
+  def_rt="$(run_docker info --format '{{.DefaultRuntime}}' 2>/dev/null || true)"
+
+  if printf "%s" "$sec_opts" | grep -q "name=rootless"; then
+    printf "%s" ""
+    return 0
+  fi
+  if printf "%s" "$def_rt" | grep -qi "sysbox"; then
+    printf "%s" ""
+    return 0
+  fi
+  printf "%s" "host"
+}
+
 detect_docker_mapped_gid() {
   local sec_opts=""
   sec_opts="$(run_docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
@@ -233,44 +249,6 @@ detect_docker_mapped_gid() {
     elif [ -n "${SUDO_GID:-}" ] && [ "${SUDO_GID}" != "0" ]; then
       printf "%s\n" "$SUDO_GID"
       return 0
-    fi
-  fi
-
-  if printf "%s" "$sec_opts" | grep -q "name=userns"; then
-    local cid="" pid="" mapped_gid=""
-    cid="$(run_docker ps -q --filter name=^/webnut$ 2>/dev/null | head -n 1 || true)"
-    if [ -n "$cid" ]; then
-      pid="$(run_docker inspect -f '{{.State.Pid}}' "$cid" 2>/dev/null || true)"
-      if [ -n "$pid" ] && [ "$pid" != "0" ] 2>/dev/null; then
-        mapped_gid="$(run_root awk '$1 == 0 { print $2; exit }' "/proc/${pid}/gid_map" 2>/dev/null || true)"
-        if [ -n "$mapped_gid" ] && [ "$mapped_gid" != "0" ] 2>/dev/null; then
-          printf "%s\n" "$mapped_gid"
-          return 0
-        fi
-      fi
-    fi
-
-    if [ -f /etc/subgid ]; then
-      local remap_group="dockremap"
-      if [ -f /etc/docker/daemon.json ] && command -v python3 >/dev/null 2>&1; then
-        remap_group="$(python3 -c '
-import json, pathlib
-try:
-    data = json.loads(pathlib.Path("/etc/docker/daemon.json").read_text())
-    val = str(data.get("userns-remap") or "").strip()
-    if val in ("", "default"):
-        print("dockremap")
-    else:
-        print(val.split(":", 1)[-1])
-except Exception:
-    print("dockremap")
-' 2>/dev/null || echo "dockremap")"
-      fi
-      mapped_gid="$(awk -F: -v g="$remap_group" '$1 == g { print $2; exit }' /etc/subgid 2>/dev/null || true)"
-      if [ -n "$mapped_gid" ] && [ "$mapped_gid" != "0" ] 2>/dev/null; then
-        printf "%s\n" "$mapped_gid"
-        return 0
-      fi
     fi
   fi
 
@@ -326,15 +304,27 @@ EOF
 
 ensure_usb_ups_udev_permissions() {
   UDEV_UPDATED=0
+  local desired_userns=""
+  desired_userns="$(detect_docker_userns_mode)"
+  if [ -f ".env" ]; then
+    set_env_var "WEBNUT_USERNS_MODE" "$desired_userns" ".env"
+  fi
+
   [ -d /etc/udev/rules.d ] || return 0
+  local rule_file="/etc/udev/rules.d/99-webnut-usbups.rules"
 
   local mapped_gid=""
   mapped_gid="$(detect_docker_mapped_gid || true)"
   if [ -z "$mapped_gid" ] || [ "$mapped_gid" = "0" ]; then
+    if [ "$desired_userns" = "host" ] && [ -f "$rule_file" ] && grep -q "^# Managed by WEBNUT" "$rule_file" 2>/dev/null; then
+      if run_root rm -f "$rule_file" 2>/dev/null; then
+        run_root udevadm control --reload-rules 2>/dev/null || true
+        run_root udevadm trigger --subsystem-match=usb 2>/dev/null || true
+      fi
+    fi
     return 0
   fi
 
-  local rule_file="/etc/udev/rules.d/99-webnut-usbups.rules"
   local tmp_rule=""
   tmp_rule="$(mktemp)"
   build_webnut_usb_udev_rules "$mapped_gid" "./data/nut/ups.conf" > "$tmp_rule"
@@ -344,7 +334,7 @@ ensure_usb_ups_udev_permissions() {
     return 0
   fi
 
-  echo "Detected Docker user-namespace/rootless GID ${mapped_gid}; applying scoped (0660) USB UPS udev rules..."
+  echo "Detected rootless Docker GID ${mapped_gid}; applying scoped (0660) USB UPS udev rules..."
   if run_root cp "$tmp_rule" "$rule_file" && run_root chmod 644 "$rule_file"; then
     run_root udevadm control --reload-rules 2>/dev/null || true
     run_root udevadm trigger --subsystem-match=usb 2>/dev/null || true
@@ -811,23 +801,25 @@ if [ "$IS_EXISTING" -eq 1 ]; then
     complete_nut_migration
   fi
 
-  LOCAL_VER="unknown"
-  [ -f VERSION ] && LOCAL_VER="$(tr -d ' \t\r\n' < VERSION)"
-  git fetch origin main --quiet 2>/dev/null || true
-  REMOTE_VER="$(git show origin/main:VERSION 2>/dev/null | tr -d ' \t\r\n' || echo "unknown")"
+  if [ "${WEBNUT_POST_PULL_UPDATE:-0}" != "1" ] && [ "${WEBNUT_POST_PULL_RECONFIG:-0}" != "1" ]; then
+    LOCAL_VER="unknown"
+    [ -f VERSION ] && LOCAL_VER="$(tr -d ' \t\r\n' < VERSION)"
+    git fetch origin main --quiet 2>/dev/null || true
+    REMOTE_VER="$(git show origin/main:VERSION 2>/dev/null | tr -d ' \t\r\n' || echo "unknown")"
 
-  echo "Found existing WEBNUT installation at: $INSTALL_DIR"
-  echo "  Installed version: v${LOCAL_VER}"
-  echo "  Latest on GitHub:  v${REMOTE_VER}"
-  if is_migration_pending; then
-    echo "  Status:            NUT INACTIVE (Staged Migration Mode — Phase 2 pending)"
+    echo "Found existing WEBNUT installation at: $INSTALL_DIR"
+    echo "  Installed version: v${LOCAL_VER}"
+    echo "  Latest on GitHub:  v${REMOTE_VER}"
+    if is_migration_pending; then
+      echo "  Status:            NUT INACTIVE (Staged Migration Mode — Phase 2 pending)"
+    fi
+    echo ""
   fi
-  echo ""
 
   ACTION="U"
-  if [ "$AUTO_UPDATE" -eq 1 ]; then
+  if [ "${WEBNUT_POST_PULL_UPDATE:-0}" = "1" ] || [ "$AUTO_UPDATE" -eq 1 ]; then
     ACTION="U"
-  elif [ "$FORCE_RECONFIGURE" -eq 1 ]; then
+  elif [ "${WEBNUT_POST_PULL_RECONFIG:-0}" = "1" ] || [ "$FORCE_RECONFIGURE" -eq 1 ]; then
     ACTION="R"
   elif is_migration_pending; then
     echo "Choose an action:"
@@ -856,8 +848,16 @@ if [ "$IS_EXISTING" -eq 1 ]; then
       exit 0
       ;;
     r|R)
-      pull_repo_updates
-      chmod +x scripts/install.sh scripts/add-usb-serial.sh docker/entrypoint.sh 2>/dev/null || true
+      if [ "${WEBNUT_POST_PULL_RECONFIG:-0}" != "1" ]; then
+        BEFORE_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+        pull_repo_updates
+        AFTER_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+        chmod +x scripts/install.sh scripts/add-usb-serial.sh docker/entrypoint.sh 2>/dev/null || true
+        if [ -n "$BEFORE_HEAD" ] && [ -n "$AFTER_HEAD" ] && [ "$BEFORE_HEAD" != "$AFTER_HEAD" ] && [ -f "$INSTALL_DIR/scripts/install.sh" ]; then
+          echo "Reloading updated installer script (${BEFORE_HEAD:0:7} -> ${AFTER_HEAD:0:7})..."
+          WEBNUT_POST_PULL_RECONFIG=1 exec bash "$INSTALL_DIR/scripts/install.sh" --reconfigure --dir "$INSTALL_DIR"
+        fi
+      fi
       detect_host_nut
       if [ "$HOST_NUT_DETECTED" -eq 1 ]; then
         echo ""
@@ -884,8 +884,16 @@ if [ "$IS_EXISTING" -eq 1 ]; then
       fi
       ;;
     *)
-      pull_repo_updates
-      chmod +x scripts/install.sh scripts/add-usb-serial.sh docker/entrypoint.sh 2>/dev/null || true
+      if [ "${WEBNUT_POST_PULL_UPDATE:-0}" != "1" ]; then
+        BEFORE_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+        pull_repo_updates
+        AFTER_HEAD="$(git rev-parse HEAD 2>/dev/null || true)"
+        chmod +x scripts/install.sh scripts/add-usb-serial.sh docker/entrypoint.sh 2>/dev/null || true
+        if [ -n "$BEFORE_HEAD" ] && [ -n "$AFTER_HEAD" ] && [ "$BEFORE_HEAD" != "$AFTER_HEAD" ] && [ -f "$INSTALL_DIR/scripts/install.sh" ]; then
+          echo "Reloading updated installer script (${BEFORE_HEAD:0:7} -> ${AFTER_HEAD:0:7})..."
+          WEBNUT_POST_PULL_UPDATE=1 exec bash "$INSTALL_DIR/scripts/install.sh" --update --dir "$INSTALL_DIR"
+        fi
+      fi
       if [ ! -f ".env" ]; then
         cp -n .env.example .env 2>/dev/null || true
       fi
@@ -959,11 +967,7 @@ ensure_usb_ups_udev_permissions
 
 echo ""
 echo "--- Building & Starting WEBNUT ---"
-if [ "$UDEV_UPDATED" -eq 1 ]; then
-  run_docker compose up -d --build --force-recreate
-else
-  run_docker compose up -d --build
-fi
+run_docker compose up -d --build --force-recreate
 
 echo "Waiting for WEBNUT API on port ${WEB_PORT_VAL}..."
 HEALTH_OK=0

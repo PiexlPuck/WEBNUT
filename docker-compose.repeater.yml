@@ -4,6 +4,7 @@ services:
     container_name: webnut-repeater
     restart: unless-stopped
     network_mode: host
+    userns_mode: "${WEBNUT_USERNS_MODE-host}"
     cap_add:
       - NET_RAW
     security_opt:

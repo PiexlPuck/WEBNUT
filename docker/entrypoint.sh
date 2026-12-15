@@ -7,6 +7,9 @@ NUT_PORT="${NUT_PORT:-3493}"
 INTERNAL_NUT_PORT="${WEBNUT_INTERNAL_NUT_PORT:-3494}"
 
 mkdir -p "${DATA_DIR}" "${NUT_DIR}" "${NUT_DIR}/.backups" /run/nut /var/run/nut
+if [ "$(id -u)" -eq 0 ]; then
+  chown -R root:root "${DATA_DIR}" 2>/dev/null || true
+fi
 chmod 700 "${DATA_DIR}"
 
 # Seed default NUT configuration files on first run if missing

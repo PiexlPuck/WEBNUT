@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileArchive, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import { SeverityBadge } from "../components/StatusBadge";
 import type { EventLogEntry } from "../types";
 
 interface EventsPageProps {
   latestEventId?: number | null;
+  onOpenSupportBundle?: () => void;
 }
 
-export function EventsPage({ latestEventId = null }: EventsPageProps) {
+export function EventsPage({ latestEventId = null, onOpenSupportBundle }: EventsPageProps) {
   const [items, setItems] = useState<EventLogEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [category, setCategory] = useState("all");
@@ -49,7 +50,17 @@ export function EventsPage({ latestEventId = null }: EventsPageProps) {
             Timeline of UPS power transitions, NUT config reloads, WoL packets, and notifications
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenSupportBundle && (
+            <button
+              type="button"
+              onClick={onOpenSupportBundle}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-medium text-indigo-200"
+            >
+              <FileArchive className="h-3.5 w-3.5 text-indigo-400" />
+              Create Support Bundle
+            </button>
+          )}
           <button
             onClick={() => void loadEvents()}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs font-medium text-slate-200"

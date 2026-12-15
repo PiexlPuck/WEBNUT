@@ -8,9 +8,9 @@ services:
       - NET_RAW
     security_opt:
       - no-new-privileges:true
-    devices:
-      - /dev/bus/usb:/dev/bus/usb
-    # Uncomment privileged mode if hot-plugging USB UPS devices without container restart
+    device_cgroup_rules:
+      - "c 189:* rwm"
+    # Uncomment privileged mode only if your host kernel/LXC blocks device_cgroup_rules
     # privileged: true
     environment:
       - TZ=${TZ:-UTC}
@@ -23,5 +23,6 @@ services:
       - WEBNUT_NODE_NAME=${WEBNUT_NODE_NAME:-}
       - WEBNUT_REPEATER_PUBLIC_URL=${WEBNUT_REPEATER_PUBLIC_URL:-}
     volumes:
+      - /dev/bus/usb:/dev/bus/usb
       - ./data/repeater-nut:/etc/nut
       - ./data/repeater-app:/app/data

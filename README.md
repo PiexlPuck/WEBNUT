@@ -6,7 +6,7 @@
 
 **A self-hosted, Docker-first UPS manager, Smart NUT Repeater, outage orchestrator, and Wake-on-LAN recovery suite.**
 
-[![Version](https://img.shields.io/badge/version-v3.1.1-6366f1?style=for-the-badge)](VERSION)
+[![Version](https://img.shields.io/badge/version-v3.2.0-6366f1?style=for-the-badge)](VERSION)
 [![Docker](https://img.shields.io/badge/Docker-Compose%20v2-2496ED?style=for-the-badge&logo=docker&logoColor=white)](docker-compose.yml)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/app/main.py)
 [![React](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/package.json)
@@ -167,10 +167,10 @@ flowchart LR
 <details>
 <summary><strong>USB UPS Passthrough Troubleshooting</strong></summary>
 
-1. **Device not found in Scan Hardware:**
+1. **Device not found or `libusb1: Could not open any HID devices: no USB buses found`:**
    - Run `lsusb` on the host to verify kernel detection.
-   - Ensure `/dev/bus/usb:/dev/bus/usb` is mapped in [`docker-compose.yml`](docker-compose.yml).
-   - Unplugging/replugging a USB UPS changes its bus node; run `docker compose restart` (or uncomment `privileged: true` in `docker-compose.yml` for hot-plugging).
+   - Ensure [`docker-compose.yml`](docker-compose.yml) live-mounts `/dev/bus/usb:/dev/bus/usb` under `volumes:` alongside `device_cgroup_rules: ["c 189:* rwm"]` (so USB hot-plugging and CyberPower `0764:0601` USB re-enumeration stay accessible without container restarts).
+   - If upgrading from an older `docker-compose.yml` that used static `devices:`, recreate the container once with `docker compose up -d --force-recreate` (or uncomment `privileged: true` in `docker-compose.yml` if running inside an unprivileged LXC container that restricts `device_cgroup_rules`).
 2. **USB claim / busy errors (`usbhid-ups`):**
    - Stop any native host NUT services (`sudo systemctl stop nut-server nut-client nut-driver.target`) unless intentionally running WebNUT in Staged Migration Mode (`WEBNUT_NUT_ACTIVE=false`).
 3. **Intermittent disconnects:**

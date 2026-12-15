@@ -51,10 +51,12 @@ class NutSupervisor:
         supervisor_conf: Path = Path("/etc/supervisord.conf"),
         nut_dir: Path = Path("/etc/nut"),
         run_dirs: tuple[Path, ...] = (Path("/run/nut"), Path("/var/run/nut")),
+        usb_bus_root: Path = Path("/dev/bus/usb"),
     ) -> None:
         self.supervisor_conf = supervisor_conf
         self.nut_dir = nut_dir
         self.run_dirs = run_dirs
+        self.usb_bus_root = usb_bus_root
 
     async def _run(self, *args: str, timeout: float = 15.0) -> tuple[int, str, str]:
         exe = shutil.which(args[0])
@@ -234,13 +236,54 @@ class NutSupervisor:
         statuses.append(self._check_drivers_status(external_mode=external_mode))
         return statuses
 
+    def _append_usb_driver_hint(self, raw_msg: str) -> str:
+        low = raw_msg.lower()
+        triggers = (
+            "no usb buses found",
+            "could not open any hid devices",
+            "insufficient permissions",
+            "no matching hid ups",
+        )
+        if not any(t in low for t in triggers):
+            return raw_msg
+
+        nodes: list[Path] = []
+        if self.usb_bus_root.exists():
+            try:
+                for bus_dir in sorted(self.usb_bus_root.iterdir()):
+                    if bus_dir.is_dir():
+                        for node in sorted(bus_dir.iterdir()):
+                            nodes.append(node)
+            except OSError:
+                pass
+
+        if not nodes:
+            hint = (
+                "[USB Passthrough Hint] /dev/bus/usb has no accessible USB device nodes inside "
+                "the container. Ensure '/dev/bus/usb:/dev/bus/usb' is mounted under 'volumes:' "
+                "with 'device_cgroup_rules: [\"c 189:* rwm\"]' in docker-compose.yml, then run: "
+                "docker compose up -d --force-recreate"
+            )
+        else:
+            rw_count = sum(1 for n in nodes if os.access(n, os.R_OK | os.W_OK))
+            hint = (
+                f"[USB Passthrough Hint] Container sees {len(nodes)} node(s) in /dev/bus/usb "
+                f"({rw_count} read/write accessible). If the UPS re-enumerated on a new USB "
+                "address (common on CyberPower 0764:0601 after stopping host NUT) or device "
+                "cgroups blocked the new node, ensure docker-compose.yml uses 'volumes: "
+                "[\"/dev/bus/usb:/dev/bus/usb\"]' + 'device_cgroup_rules: [\"c 189:* rwm\"]' "
+                "and run: docker compose up -d --force-recreate"
+            )
+        return f"{raw_msg}\n\n{hint}" if raw_msg else hint
+
     async def restart_service(self, service: str) -> tuple[bool, str]:
         """Restart `upsd`, `upsmon`, or `drivers` (`upsdrvctl stop` + `upsdrvctl start`)."""
         if service == "drivers":
             await self._run("upsdrvctl", "-u", "root", "stop")
             rc, out, err = await self._run("upsdrvctl", "-u", "root", "start")
             if rc != 0:
-                return False, err or out or f"upsdrvctl start exited with {rc}"
+                detail = err or out or f"upsdrvctl start exited with {rc}"
+                return False, self._append_usb_driver_hint(detail)
             return True, out or "UPS drivers started"
 
         if service in ("upsd", "upsmon"):

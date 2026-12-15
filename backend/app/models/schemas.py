@@ -1524,3 +1524,39 @@ class MigrationPrecheckResponse(BaseModel):
     ready: bool
     checks: list[MigrationCheckItem] = Field(default_factory=list)
     diffs: list[MigrationFileDiff] = Field(default_factory=list)
+
+
+# --- Support Diagnostic Bundle (ZIP) ---
+
+SupportBundlePreset = Literal["simple", "full", "custom"]
+
+SupportBundleSectionId = Literal[
+    "system_summary",
+    "nut_configs",
+    "usb_hardware_diag",
+    "event_logs",
+    "database_config",
+    "network_and_processes",
+    "nut_backups",
+    "connected_clients",
+]
+
+
+class SupportBundleSectionInfo(BaseModel):
+    id: SupportBundleSectionId
+    label: str
+    description: str
+    in_simple: bool
+    in_full: bool
+
+
+class SupportBundleOptionsResponse(BaseModel):
+    sections: list[SupportBundleSectionInfo]
+    simple_sections: list[SupportBundleSectionId]
+    full_sections: list[SupportBundleSectionId]
+
+
+class SupportBundleRequest(BaseModel):
+    preset: SupportBundlePreset = "simple"
+    sections: list[SupportBundleSectionId] = Field(default_factory=list)
+

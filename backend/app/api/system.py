@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 
 from app.config import settings
 from app.database import utc_now_iso
@@ -13,9 +14,12 @@ from app.models.schemas import (
     AppVersionStatus,
     OnboardingStateResponse,
     OnboardingStateUpdateRequest,
+    SupportBundleOptionsResponse,
+    SupportBundleRequest,
     SystemIdentityUpdateRequest,
     SystemInfoResponse,
 )
+from app.services.support_bundle import build_support_bundle_zip, get_support_bundle_options
 from app.services.version_checker import read_local_version
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -274,3 +278,32 @@ async def get_version_status(request: Request) -> AppVersionStatus:
 @router.post("/version/check", response_model=AppVersionStatus)
 async def check_for_updates(request: Request) -> AppVersionStatus:
     return await request.app.state.version_checker.check_now()
+
+
+@router.get("/support-bundle/options", response_model=SupportBundleOptionsResponse)
+async def list_support_bundle_options() -> SupportBundleOptionsResponse:
+    return get_support_bundle_options()
+
+
+@router.post("/support-bundle")
+async def create_support_bundle(payload: SupportBundleRequest, request: Request) -> Response:
+    zip_bytes, filename, included = await build_support_bundle_zip(
+        request=request,
+        preset=payload.preset,
+        custom_sections=payload.sections,
+    )
+    event_log = getattr(request.app.state, "event_log", None)
+    if event_log is not None:
+        await event_log.record(
+            "system",
+            "info",
+            "support_bundle_downloaded",
+            f"Generated support diagnostic bundle ({payload.preset})",
+            {"preset": payload.preset, "sections": included, "size_bytes": len(zip_bytes)},
+        )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+

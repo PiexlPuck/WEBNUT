@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cpu,
   Edit2,
+  FileArchive,
   Globe,
   HardDrive,
   Network,
@@ -50,6 +51,7 @@ interface NutConfigPageProps {
   nutActive?: boolean;
   onRefresh: () => Promise<void>;
   repeaterMode?: boolean;
+  onOpenSupportBundle?: () => void;
 }
 
 function sanitizeUpsId(raw: string, fallback = "ups1"): string {
@@ -132,6 +134,7 @@ export function NutConfigPage({
   nutActive = true,
   onRefresh,
   repeaterMode = false,
+  onOpenSupportBundle,
 }: NutConfigPageProps) {
   const [sourceTab, setSourceTab] = useState<"usb" | "snmp" | "external">("usb");
   const [migrationCheck, setMigrationCheck] = useState<MigrationPrecheckResponse | null>(null);
@@ -905,16 +908,28 @@ export function NutConfigPage({
               : "border-rose-500/40 bg-rose-500/10 text-rose-300"
           }`}
         >
-          <div className="flex items-center gap-2 font-medium">
-            {feedback.ok ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <AlertOctagon className="h-4 w-4 shrink-0" />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-medium">
+              {feedback.ok ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertOctagon className="h-4 w-4 shrink-0" />
+              )}
+              <span>{feedback.msg}</span>
+            </div>
+            {!feedback.ok && onOpenSupportBundle && (
+              <button
+                type="button"
+                onClick={onOpenSupportBundle}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-xs font-semibold text-rose-100 shrink-0 self-start sm:self-auto"
+              >
+                <FileArchive className="h-3.5 w-3.5" />
+                Create Support Bundle
+              </button>
             )}
-            <span>{feedback.msg}</span>
           </div>
           {feedback.stderr && (
-            <pre className="p-3 rounded-lg bg-surface-950 border border-rose-500/30 text-xs font-mono text-rose-200 overflow-x-auto">
+            <pre className="p-3 rounded-lg bg-surface-950 border border-rose-500/30 text-xs font-mono text-rose-200 overflow-x-auto whitespace-pre-wrap">
               {feedback.stderr}
             </pre>
           )}

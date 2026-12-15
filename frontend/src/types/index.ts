@@ -1114,3 +1114,34 @@ export interface MigrationPrecheckResponse {
   checks: MigrationCheckItem[];
   diffs: MigrationFileDiff[];
 }
+
+export type SupportBundlePreset = "simple" | "full" | "custom";
+
+export type SupportBundleSectionId =
+  | "system_summary"
+  | "nut_configs"
+  | "usb_hardware_diag"
+  | "event_logs"
+  | "database_config"
+  | "network_and_processes"
+  | "nut_backups"
+  | "connected_clients";
+
+export interface SupportBundleSectionInfo {
+  id: SupportBundleSectionId;
+  label: string;
+  description: string;
+  in_simple: boolean;
+  in_full: boolean;
+}
+
+export interface SupportBundleOptions {
+  sections: SupportBundleSectionInfo[];
+  simple_sections: SupportBundleSectionId[];
+  full_sections: SupportBundleSectionId[];
+}
+
+export interface SupportBundlePayload {
+  preset: SupportBundlePreset;
+  sections?: SupportBundleSectionId[];
+}

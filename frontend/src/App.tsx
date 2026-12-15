@@ -4,6 +4,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout, type NavTab } from "./components/Layout";
 import { LoginScreen } from "./components/LoginScreen";
 import { StartupWizard } from "./components/StartupWizard";
+import { SupportBundleModal } from "./components/SupportBundleModal";
 import { useLiveTelemetry } from "./hooks/useLiveTelemetry";
 import { DashboardPage } from "./pages/DashboardPage";
 import type {
@@ -61,6 +62,7 @@ export function App() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardMinimized, setWizardMinimized] = useState(false);
   const [wizardAutoChecked, setWizardAutoChecked] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
 
   useEffect(() => {
     void api
@@ -191,6 +193,7 @@ export function App() {
       hostCount={live.hosts.length}
       onRenameInstance={handleRenameInstance}
       onOpenWizard={() => void handleOpenWizard()}
+      onOpenSupportBundle={() => setSupportModalOpen(true)}
       authStatus={authStatus}
       onUpdateAuthConfig={handleUpdateAuthConfig}
       onLogout={handleLogout}
@@ -293,6 +296,7 @@ export function App() {
               nutActive={nutActive}
               onRefresh={live.refreshAll}
               repeaterMode={role === "repeater"}
+              onOpenSupportBundle={() => setSupportModalOpen(true)}
             />
           )}
           {effectiveTab === "control" && (
@@ -303,10 +307,18 @@ export function App() {
           )}
           {effectiveTab === "notifications" && <NotificationsPage />}
           {effectiveTab === "events" && (
-            <EventsPage latestEventId={live.recentEvents[0]?.id ?? null} />
+            <EventsPage
+              latestEventId={live.recentEvents[0]?.id ?? null}
+              onOpenSupportBundle={() => setSupportModalOpen(true)}
+            />
           )}
         </Suspense>
       </ErrorBoundary>
+
+      <SupportBundleModal
+        open={supportModalOpen}
+        onClose={() => setSupportModalOpen(false)}
+      />
 
       <StartupWizard
         open={wizardOpen}

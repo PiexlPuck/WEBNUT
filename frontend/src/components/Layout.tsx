@@ -8,6 +8,7 @@ import {
   Compass,
   Copy,
   Edit2,
+  FileArchive,
   FileText,
   FlaskConical,
   LayoutGrid,
@@ -61,6 +62,7 @@ interface LayoutProps {
   hostCount?: number;
   onRenameInstance?: (name: string) => Promise<void>;
   onOpenWizard?: () => void;
+  onOpenSupportBundle?: () => void;
   authStatus?: AuthStatus | null;
   onUpdateAuthConfig?: (payload: {
     enabled: boolean;
@@ -175,6 +177,7 @@ export function Layout({
   hostCount = 0,
   onRenameInstance,
   onOpenWizard,
+  onOpenSupportBundle,
   authStatus,
   onUpdateAuthConfig,
   onLogout,
@@ -516,6 +519,17 @@ export function Layout({
               >
                 <Compass className="h-3.5 w-3.5 text-indigo-400" />
                 Setup Wizard
+              </button>
+            )}
+            {onOpenSupportBundle && (
+              <button
+                type="button"
+                onClick={onOpenSupportBundle}
+                title="Download sanitized logs, USB diagnostics & configs as a .zip"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] font-medium text-slate-300"
+              >
+                <FileArchive className="h-3.5 w-3.5 text-sky-400" />
+                Support Bundle
               </button>
             )}
             {onUpdateAuthConfig && (

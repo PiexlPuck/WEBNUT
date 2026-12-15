@@ -600,7 +600,7 @@ complete_nut_migration() {
   echo "--- Step 3: Activating NUT inside WEBNUT ---"
   set_env_var "WEBNUT_NUT_ACTIVE" "true" ".env"
   set_env_var "WEBNUT_IP_CHECKER_ENABLED" "false" ".env"
-  run_docker compose up -d
+  run_docker compose up -d --force-recreate
 
   echo "Waiting for WEBNUT API on port ${web_port_val}..."
   local health_ok=0

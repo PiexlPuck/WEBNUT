@@ -65,6 +65,8 @@ import type {
   SshDeployRequest,
   SshDeployResponse,
   SshPublicKeyResponse,
+  SupportBundleOptions,
+  SupportBundlePayload,
   SystemInfo,
   TelemetrySnapshot,
   UpsCapabilitiesResponse,
@@ -595,4 +597,36 @@ export const api = {
     request<{ deleted: number }>("/api/ip-checker/entries", {
       method: "DELETE",
     }),
+
+  // Support Diagnostic Bundle (ZIP)
+  getSupportBundleOptions: () =>
+    request<SupportBundleOptions>("/api/system/support-bundle/options"),
+  downloadSupportBundle: async (
+    payload: SupportBundlePayload
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch("/api/system/support-bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let detail: unknown = null;
+      try {
+        detail = await res.json();
+      } catch {
+        detail = await res.text();
+      }
+      const msg =
+        typeof detail === "object" && detail !== null && "detail" in detail
+          ? String((detail as { detail: unknown }).detail)
+          : `Failed to generate support bundle (${res.status})`;
+      throw new ApiError(msg, res.status, detail);
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = cd.match(/filename="?([^";]+)"?/i);
+    const filename =
+      match?.[1]?.trim() || `webnut-support-${payload.preset}-${Date.now()}.zip`;
+    const blob = await res.blob();
+    return { blob, filename };
+  },
 };

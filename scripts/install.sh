@@ -238,6 +238,29 @@ detect_docker_userns_mode() {
   printf "%s" "host"
 }
 
+detect_docker_sysfs_mount_mode() {
+  local sec_opts="" def_rt=""
+  sec_opts="$(run_docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
+  def_rt="$(run_docker info --format '{{.DefaultRuntime}}' 2>/dev/null || true)"
+
+  # In rootless Docker, Sysbox, or Docker inside an unprivileged LXC userns,
+  # a ':ro' bind-remount on /sys/* fails in runc with EPERM (MNT_LOCKED flags 0x5021),
+  # whereas 'rw' skips MS_REMOUNT while kernel DAC (uid=65534) still keeps /sys non-writable.
+  if printf "%s" "$sec_opts" | grep -q "name=rootless"; then
+    printf "%s" "rw"
+    return 0
+  fi
+  if printf "%s" "$def_rt" | grep -qi "sysbox"; then
+    printf "%s" "rw"
+    return 0
+  fi
+  if [ -f /proc/self/uid_map ] && ! awk '$1 == 0 && $2 == 0 && $3 == 4294967295 { ok = 1 } END { exit !ok }' /proc/self/uid_map 2>/dev/null; then
+    printf "%s" "rw"
+    return 0
+  fi
+  printf "%s" "ro"
+}
+
 detect_docker_mapped_gid() {
   local sec_opts=""
   sec_opts="$(run_docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
@@ -258,22 +281,34 @@ detect_docker_mapped_gid() {
 build_webnut_usb_udev_rules() {
   local mapped_gid="$1"
   local ups_conf_path="${2:-./data/nut/ups.conf}"
-  # Dedicated NUT USB UPS vendor IDs (scoped strictly to UPS manufacturers, mode 0660)
-  local std_vids="051d 0764 0463 09ae 10af 0d9f 0665 06da 0592 0925"
+  # Dedicated pure-UPS vendor IDs (APC, CyberPower, Eaton/MGE, Tripp Lite, Liebert/Vertiv,
+  # PowerCOM, Cypress UPS, Phoenixtec, Powerware, Lakeview/Richcomm, EcoFlow — mode 0660)
+  local std_vids="051d 0764 0463 09ae 10af 0d9f 0665 06da 0592 0925 3746"
+  # All remaining official NUT 62-nut-usbups.rules exact vid:pid models on shared vendor IDs
+  # (HP, Dell, Belkin, STMicro OEM, Microchip OEM, IBM, Delta, iDowell, Unitek, Masterguard,
+  # Socomec/Legrand, Arduino HID UPS, AEG, Ever, Salicru, Powervar, Ablerex/Krauler)
+  local std_vid_pids="0001:0000 03f0:0001 03f0:1f01 03f0:1f02 03f0:1f06 03f0:1f08 03f0:1f09 03f0:1f0a 03f0:1fe0 03f0:1fe1 03f0:1fe2 03f0:1fe3 03f0:1fe5 03f0:1fe6 03f0:1fe7 03f0:1fe8 047c:ffff 0483:0035 0483:a113 04b3:0001 04b4:5500 04d8:d004 04d8:d005 050d:0375 050d:0551 050d:0750 050d:0751 050d:0900 050d:0910 050d:0912 050d:0980 050d:0f51 050d:1100 05b8:0000 05dd:041b 05dd:a011 075d:0300 0f03:0001 14f0:00c9 1cb0:0032 1cb0:0035 1cb0:0038 2341:0036 2341:8036 2a03:0036 2a03:0040 2a03:8036 2a03:8040 2b2d:ffff 2e51:0000 2e51:ffff 2e66:0201 2e66:0202 2e66:0203 2e66:0300 4234:0002 ffff:0000"
 
   cat << EOF
-# Managed by WEBNUT scripts/install.sh — scoped 0660 USB UPS access for Docker userns/rootless GID ${mapped_gid}
+# Managed by WEBNUT scripts/install.sh — scoped 0660 USB UPS access (all NUT UPS models) for Docker rootless GID ${mapped_gid}
 EOF
-  local vid
+  local vid vp v_part p_part
   for vid in $std_vids; do
     printf 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="%s", GROUP="%s", MODE="0660"\n' "$vid" "$mapped_gid"
   done
+  for vp in $std_vid_pids; do
+    v_part="${vp%%:*}"
+    p_part="${vp##*:}"
+    printf 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="%s", ATTR{idProduct}=="%s", GROUP="%s", MODE="0660"\n' "$v_part" "$p_part" "$mapped_gid"
+  done
 
   if [ -f "$ups_conf_path" ]; then
-    awk -v gid="$mapped_gid" -v std="$std_vids" '
+    awk -v gid="$mapped_gid" -v std="$std_vids" -v std_vp="$std_vid_pids" '
       BEGIN {
         n = split(std, arr, " ")
         for (i = 1; i <= n; i++) known[tolower(arr[i])] = 1
+        m = split(std_vp, vp_arr, " ")
+        for (i = 1; i <= m; i++) seen_vp[tolower(vp_arr[i])] = 1
         vid = ""; pid = ""
       }
       function flush_entry() {
@@ -304,10 +339,12 @@ EOF
 
 ensure_usb_ups_udev_permissions() {
   UDEV_UPDATED=0
-  local desired_userns=""
+  local desired_userns="" desired_sysfs_mode=""
   desired_userns="$(detect_docker_userns_mode)"
+  desired_sysfs_mode="$(detect_docker_sysfs_mount_mode)"
   if [ -f ".env" ]; then
     set_env_var "WEBNUT_USERNS_MODE" "$desired_userns" ".env"
+    set_env_var "WEBNUT_SYSFS_MOUNT_MODE" "$desired_sysfs_mode" ".env"
   fi
 
   [ -d /etc/udev/rules.d ] || return 0

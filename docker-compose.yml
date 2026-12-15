@@ -23,5 +23,8 @@ services:
       - WEBNUT_ADMIN_PASSWORD=${WEBNUT_ADMIN_PASSWORD:-}
     volumes:
       - /dev/bus/usb:/dev/bus/usb
+      - /sys/bus:/sys/bus:${WEBNUT_SYSFS_MOUNT_MODE:-ro}
+      - /sys/class:/sys/class:${WEBNUT_SYSFS_MOUNT_MODE:-ro}
+      - /sys/devices:/sys/devices:${WEBNUT_SYSFS_MOUNT_MODE:-ro}
       - ./data/nut:/etc/nut
       - ./data/app:/app/data

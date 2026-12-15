@@ -55,8 +55,8 @@ def test_usb_driver_failure_appends_passthrough_hint(tmp_path: Path) -> None:
     hinted_no_sysfs = sup_no_sysfs._append_usb_driver_hint(
         "libusb1: Could not open any HID devices: no USB buses found"
     )
-    assert "userns_mode" in hinted_no_sysfs
-    assert "/sys/bus/usb is hidden" in hinted_no_sysfs
+    assert "/sys/bus/usb/devices is missing" in hinted_no_sysfs
+    assert "install.sh --update" in hinted_no_sysfs
 
     # Non-USB error passes through untouched
     other = "snmp-ups: unknown MIB profile"

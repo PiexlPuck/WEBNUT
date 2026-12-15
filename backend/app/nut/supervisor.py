@@ -296,11 +296,18 @@ class NutSupervisor:
                 except OSError:
                     unmapped_or_ro += 1
 
-            if sysfs_missing or (unmapped_or_ro > 0 and rw_count == 0):
+            if sysfs_missing:
+                hint = (
+                    f"[USB Passthrough Hint] Container sees {len(nodes)} node(s) in /dev/bus/usb "
+                    f"({rw_count} read/write accessible), but /sys/bus/usb/devices is missing "
+                    "(Rootless Docker + host networking strips /sys unless /sys/bus, /sys/class, "
+                    "and /sys/devices are bind-mounted). Run './scripts/install.sh --update' on "
+                    "the Docker host to mount /sys/{bus,class,devices} and recreate the container."
+                )
+            elif unmapped_or_ro > 0 and rw_count == 0:
                 hint = (
                     f"[USB Passthrough Hint] Container sees {len(nodes)} node(s) in /dev/bus/usb, "
-                    "but they are read-only or userns-unmapped (or /sys/bus/usb is hidden by Docker "
-                    "userns-remap + host networking). Ensure docker-compose.yml sets "
+                    "but they are read-only or userns-unmapped. Ensure docker-compose.yml sets "
                     "'userns_mode: \"${WEBNUT_USERNS_MODE-host}\"' (or run './scripts/install.sh --update' "
                     "on the Docker host for scoped 0660 USB UPS udev rules on rootless Docker) and recreate "
                     "the container."

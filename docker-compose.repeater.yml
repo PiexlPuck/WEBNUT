@@ -25,5 +25,8 @@ services:
       - WEBNUT_REPEATER_PUBLIC_URL=${WEBNUT_REPEATER_PUBLIC_URL:-}
     volumes:
       - /dev/bus/usb:/dev/bus/usb
+      - /sys/bus:/sys/bus:${WEBNUT_SYSFS_MOUNT_MODE:-ro}
+      - /sys/class:/sys/class:${WEBNUT_SYSFS_MOUNT_MODE:-ro}
+      - /sys/devices:/sys/devices:${WEBNUT_SYSFS_MOUNT_MODE:-ro}
       - ./data/repeater-nut:/etc/nut
       - ./data/repeater-app:/app/data

@@ -265,15 +265,37 @@ class NutSupervisor:
                 "docker compose up -d --force-recreate"
             )
         else:
-            rw_count = sum(1 for n in nodes if os.access(n, os.R_OK | os.W_OK))
-            hint = (
-                f"[USB Passthrough Hint] Container sees {len(nodes)} node(s) in /dev/bus/usb "
-                f"({rw_count} read/write accessible). If the UPS re-enumerated on a new USB "
-                "address (common on CyberPower 0764:0601 after stopping host NUT) or device "
-                "cgroups blocked the new node, ensure docker-compose.yml uses 'volumes: "
-                "[\"/dev/bus/usb:/dev/bus/usb\"]' + 'device_cgroup_rules: [\"c 189:* rwm\"]' "
-                "and run: docker compose up -d --force-recreate"
-            )
+            rw_count = 0
+            unmapped_or_ro = 0
+            for n in nodes:
+                try:
+                    st = n.stat()
+                    has_write_bit = bool(st.st_mode & 0o222)
+                    is_unmapped = st.st_uid == 65534 or st.st_gid == 65534
+                    can_rw = os.access(n, os.R_OK | os.W_OK) and has_write_bit and not is_unmapped
+                    if can_rw:
+                        rw_count += 1
+                    else:
+                        unmapped_or_ro += 1
+                except OSError:
+                    unmapped_or_ro += 1
+
+            if unmapped_or_ro > 0 and rw_count == 0:
+                hint = (
+                    f"[USB Passthrough Hint] Container sees {len(nodes)} node(s) in /dev/bus/usb, "
+                    "but they are read-only or userns-unmapped (uid=65534 / missing write access). "
+                    "Re-run './scripts/install.sh --update' on the Docker host to install scoped "
+                    "0660 USB UPS udev rules for Docker's mapped GID and recreate the container."
+                )
+            else:
+                hint = (
+                    f"[USB Passthrough Hint] Container sees {len(nodes)} node(s) in /dev/bus/usb "
+                    f"({rw_count} read/write accessible). If the UPS re-enumerated on a new USB "
+                    "address (common on CyberPower 0764:0601 after stopping host NUT) or device "
+                    "cgroups blocked the new node, ensure docker-compose.yml uses 'volumes: "
+                    "[\"/dev/bus/usb:/dev/bus/usb\"]' + 'device_cgroup_rules: [\"c 189:* rwm\"]' "
+                    "and run: docker compose up -d --force-recreate"
+                )
         return f"{raw_msg}\n\n{hint}" if raw_msg else hint
 
     async def restart_service(self, service: str) -> tuple[bool, str]:

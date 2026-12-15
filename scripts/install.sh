@@ -220,6 +220,142 @@ ensure_prerequisites() {
   fi
 }
 
+UDEV_UPDATED=0
+
+detect_docker_mapped_gid() {
+  local sec_opts=""
+  sec_opts="$(run_docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
+
+  if printf "%s" "$sec_opts" | grep -q "name=rootless"; then
+    if [ "$(id -u)" -ne 0 ]; then
+      id -g
+      return 0
+    elif [ -n "${SUDO_GID:-}" ] && [ "${SUDO_GID}" != "0" ]; then
+      printf "%s\n" "$SUDO_GID"
+      return 0
+    fi
+  fi
+
+  if printf "%s" "$sec_opts" | grep -q "name=userns"; then
+    local cid="" pid="" mapped_gid=""
+    cid="$(run_docker ps -q --filter name=^/webnut$ 2>/dev/null | head -n 1 || true)"
+    if [ -n "$cid" ]; then
+      pid="$(run_docker inspect -f '{{.State.Pid}}' "$cid" 2>/dev/null || true)"
+      if [ -n "$pid" ] && [ "$pid" != "0" ] 2>/dev/null; then
+        mapped_gid="$(run_root awk '$1 == 0 { print $2; exit }' "/proc/${pid}/gid_map" 2>/dev/null || true)"
+        if [ -n "$mapped_gid" ] && [ "$mapped_gid" != "0" ] 2>/dev/null; then
+          printf "%s\n" "$mapped_gid"
+          return 0
+        fi
+      fi
+    fi
+
+    if [ -f /etc/subgid ]; then
+      local remap_group="dockremap"
+      if [ -f /etc/docker/daemon.json ] && command -v python3 >/dev/null 2>&1; then
+        remap_group="$(python3 -c '
+import json, pathlib
+try:
+    data = json.loads(pathlib.Path("/etc/docker/daemon.json").read_text())
+    val = str(data.get("userns-remap") or "").strip()
+    if val in ("", "default"):
+        print("dockremap")
+    else:
+        print(val.split(":", 1)[-1])
+except Exception:
+    print("dockremap")
+' 2>/dev/null || echo "dockremap")"
+      fi
+      mapped_gid="$(awk -F: -v g="$remap_group" '$1 == g { print $2; exit }' /etc/subgid 2>/dev/null || true)"
+      if [ -n "$mapped_gid" ] && [ "$mapped_gid" != "0" ] 2>/dev/null; then
+        printf "%s\n" "$mapped_gid"
+        return 0
+      fi
+    fi
+  fi
+
+  return 0
+}
+
+build_webnut_usb_udev_rules() {
+  local mapped_gid="$1"
+  local ups_conf_path="${2:-./data/nut/ups.conf}"
+  # Dedicated NUT USB UPS vendor IDs (scoped strictly to UPS manufacturers, mode 0660)
+  local std_vids="051d 0764 0463 09ae 10af 0d9f 0665 06da 0592 0925"
+
+  cat << EOF
+# Managed by WEBNUT scripts/install.sh — scoped 0660 USB UPS access for Docker userns/rootless GID ${mapped_gid}
+EOF
+  local vid
+  for vid in $std_vids; do
+    printf 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="%s", GROUP="%s", MODE="0660"\n' "$vid" "$mapped_gid"
+  done
+
+  if [ -f "$ups_conf_path" ]; then
+    awk -v gid="$mapped_gid" -v std="$std_vids" '
+      BEGIN {
+        n = split(std, arr, " ")
+        for (i = 1; i <= n; i++) known[tolower(arr[i])] = 1
+        vid = ""; pid = ""
+      }
+      function flush_entry() {
+        if (vid != "") {
+          if (pid != "" && !(vid ":" pid in seen_vp)) {
+            if (!(vid in known)) {
+              printf "SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"%s\", ATTR{idProduct}==\"%s\", GROUP=\"%s\", MODE=\"0660\"\n", vid, pid, gid
+            }
+            seen_vp[vid ":" pid] = 1
+          } else if (pid == "" && !(vid in known) && !(vid in seen_v)) {
+            printf "SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"%s\", GROUP=\"%s\", MODE=\"0660\"\n", vid, gid
+            seen_v[vid] = 1
+          }
+        }
+        vid = ""; pid = ""
+      }
+      /^[[:space:]]*\[/ { flush_entry(); next }
+      /^[[:space:]]*vendorid[[:space:]]*=/ {
+        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/["'\''[:space:]]/, "", v); vid = tolower(v); next
+      }
+      /^[[:space:]]*productid[[:space:]]*=/ {
+        p = $0; sub(/^[^=]*=[[:space:]]*/, "", p); gsub(/["'\''[:space:]]/, "", p); pid = tolower(p); next
+      }
+      END { flush_entry() }
+    ' "$ups_conf_path"
+  fi
+}
+
+ensure_usb_ups_udev_permissions() {
+  UDEV_UPDATED=0
+  [ -d /etc/udev/rules.d ] || return 0
+
+  local mapped_gid=""
+  mapped_gid="$(detect_docker_mapped_gid || true)"
+  if [ -z "$mapped_gid" ] || [ "$mapped_gid" = "0" ]; then
+    return 0
+  fi
+
+  local rule_file="/etc/udev/rules.d/99-webnut-usbups.rules"
+  local tmp_rule=""
+  tmp_rule="$(mktemp)"
+  build_webnut_usb_udev_rules "$mapped_gid" "./data/nut/ups.conf" > "$tmp_rule"
+
+  if [ -f "$rule_file" ] && cmp -s "$tmp_rule" "$rule_file" 2>/dev/null; then
+    rm -f "$tmp_rule"
+    return 0
+  fi
+
+  echo "Detected Docker user-namespace/rootless GID ${mapped_gid}; applying scoped (0660) USB UPS udev rules..."
+  if run_root cp "$tmp_rule" "$rule_file" && run_root chmod 644 "$rule_file"; then
+    run_root udevadm control --reload-rules 2>/dev/null || true
+    run_root udevadm trigger --subsystem-match=usb 2>/dev/null || true
+    UDEV_UPDATED=1
+    echo "  [OK] Updated $rule_file (GROUP=${mapped_gid}, MODE=0660)"
+  else
+    echo "  [WARN] Could not write $rule_file; USB HID drivers may lack write permission." >&2
+  fi
+  rm -f "$tmp_rule"
+}
+
 detect_timezone() {
   if command -v timedatectl >/dev/null 2>&1; then
     local tz
@@ -600,6 +736,7 @@ complete_nut_migration() {
   echo "--- Step 3: Activating NUT inside WEBNUT ---"
   set_env_var "WEBNUT_NUT_ACTIVE" "true" ".env"
   set_env_var "WEBNUT_IP_CHECKER_ENABLED" "false" ".env"
+  ensure_usb_ups_udev_permissions
   run_docker compose up -d --force-recreate
 
   echo "Waiting for WEBNUT API on port ${web_port_val}..."
@@ -818,9 +955,15 @@ if [ -f ".env" ]; then
   NUT_ACTIVE_VAL="$(read_env_var "WEBNUT_NUT_ACTIVE" "true" ".env")"
 fi
 
+ensure_usb_ups_udev_permissions
+
 echo ""
 echo "--- Building & Starting WEBNUT ---"
-run_docker compose up -d --build
+if [ "$UDEV_UPDATED" -eq 1 ]; then
+  run_docker compose up -d --build --force-recreate
+else
+  run_docker compose up -d --build
+fi
 
 echo "Waiting for WEBNUT API on port ${WEB_PORT_VAL}..."
 HEALTH_OK=0

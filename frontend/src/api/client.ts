@@ -1,5 +1,10 @@
 import type {
   AppVersionStatus,
+  BackupCreatePayload,
+  BackupInspectResponse,
+  BackupOptionsResponse,
+  BackupRestoreResponse,
+  BackupSectionId,
   ArpLookupResponse,
   AuthStatus,
   CreateSecondaryUserResponse,
@@ -628,5 +633,86 @@ export const api = {
       match?.[1]?.trim() || `webnut-support-${payload.preset}-${Date.now()}.zip`;
     const blob = await res.blob();
     return { blob, filename };
+  },
+
+  // Backup & Restore (ZIP)
+  getBackupOptions: () => request<BackupOptionsResponse>("/api/system/backup/options"),
+  downloadBackupZip: async (
+    payload: BackupCreatePayload
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch("/api/system/backup/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let detail: unknown = null;
+      try {
+        detail = await res.json();
+      } catch {
+        detail = await res.text();
+      }
+      const msg =
+        typeof detail === "object" && detail !== null && "detail" in detail
+          ? String((detail as { detail: unknown }).detail)
+          : `Failed to create backup (${res.status})`;
+      throw new ApiError(msg, res.status, detail);
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const match = cd.match(/filename="?([^";]+)"?/i);
+    const filename =
+      match?.[1]?.trim() || `webnut-backup-${payload.preset}-${Date.now()}.zip`;
+    const blob = await res.blob();
+    return { blob, filename };
+  },
+  inspectBackupZip: async (file: File): Promise<BackupInspectResponse> => {
+    const res = await fetch("/api/system/backup/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    });
+    if (!res.ok) {
+      let detail: unknown = null;
+      try {
+        detail = await res.json();
+      } catch {
+        detail = await res.text();
+      }
+      const msg =
+        typeof detail === "object" && detail !== null && "detail" in detail
+          ? String((detail as { detail: unknown }).detail)
+          : `Failed to inspect backup archive (${res.status})`;
+      throw new ApiError(msg, res.status, detail);
+    }
+    return (await res.json()) as BackupInspectResponse;
+  },
+  restoreBackupZip: async (
+    file: File,
+    sections: BackupSectionId[],
+    reloadNut: boolean
+  ): Promise<BackupRestoreResponse> => {
+    const qs = new URLSearchParams({
+      sections: sections.join(","),
+      reload_nut: reloadNut ? "true" : "false",
+    });
+    const res = await fetch(`/api/system/backup/restore?${qs.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: file,
+    });
+    if (!res.ok) {
+      let detail: unknown = null;
+      try {
+        detail = await res.json();
+      } catch {
+        detail = await res.text();
+      }
+      const msg =
+        typeof detail === "object" && detail !== null && "detail" in detail
+          ? String((detail as { detail: unknown }).detail)
+          : `Failed to restore backup (${res.status})`;
+      throw new ApiError(msg, res.status, detail);
+    }
+    return (await res.json()) as BackupRestoreResponse;
   },
 };

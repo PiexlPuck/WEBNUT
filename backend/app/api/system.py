@@ -12,12 +12,23 @@ from app.config import settings
 from app.database import utc_now_iso
 from app.models.schemas import (
     AppVersionStatus,
+    BackupCreateRequest,
+    BackupInspectResponse,
+    BackupOptionsResponse,
+    BackupRestoreResponse,
+    BackupSectionId,
     OnboardingStateResponse,
     OnboardingStateUpdateRequest,
     SupportBundleOptionsResponse,
     SupportBundleRequest,
     SystemIdentityUpdateRequest,
     SystemInfoResponse,
+)
+from app.services.backup_restore import (
+    build_backup_zip,
+    get_backup_options,
+    inspect_backup_zip,
+    restore_backup_zip,
 )
 from app.services.support_bundle import build_support_bundle_zip, get_support_bundle_options
 from app.services.version_checker import read_local_version
@@ -306,4 +317,61 @@ async def create_support_bundle(payload: SupportBundleRequest, request: Request)
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/backup/options", response_model=BackupOptionsResponse)
+async def list_backup_options() -> BackupOptionsResponse:
+    return get_backup_options()
+
+
+@router.post("/backup/create")
+async def create_backup(payload: BackupCreateRequest, request: Request) -> Response:
+    zip_bytes, filename, included = await build_backup_zip(
+        request=request,
+        preset=payload.preset,
+        custom_sections=payload.sections,
+    )
+    event_log = getattr(request.app.state, "event_log", None)
+    if event_log is not None:
+        await event_log.record(
+            "system",
+            "info",
+            "backup_created",
+            f"Created backup archive ({payload.preset})",
+            {"preset": payload.preset, "sections": included, "size_bytes": len(zip_bytes)},
+        )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/backup/inspect", response_model=BackupInspectResponse)
+async def inspect_backup(request: Request) -> BackupInspectResponse:
+    zip_bytes = await request.body()
+    return inspect_backup_zip(zip_bytes)
+
+
+@router.post("/backup/restore", response_model=BackupRestoreResponse)
+async def restore_backup(
+    request: Request,
+    sections: str = "",
+    reload_nut: bool = True,
+) -> BackupRestoreResponse:
+    zip_bytes = await request.body()
+    selected: list[BackupSectionId] | None = None
+    if sections.strip():
+        selected = [s.strip() for s in sections.split(",") if s.strip()]  # type: ignore[misc]
+    result = await restore_backup_zip(
+        request=request,
+        zip_bytes=zip_bytes,
+        selected_sections=selected,
+        reload_nut=reload_nut,
+    )
+    ws_hub = getattr(request.app.state, "ws_hub", None)
+    if ws_hub is not None and "system_and_orchestrator" in result.restored_sections:
+        info = await _build_system_info(request)
+        await ws_hub.broadcast("system_info", info.model_dump())
+    return result
 

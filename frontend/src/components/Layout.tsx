@@ -11,6 +11,7 @@ import {
   FileArchive,
   FileText,
   FlaskConical,
+  HardDriveDownload,
   LayoutGrid,
   Link2,
   Lock,
@@ -62,6 +63,7 @@ interface LayoutProps {
   hostCount?: number;
   onRenameInstance?: (name: string) => Promise<void>;
   onOpenWizard?: () => void;
+  onOpenBackupRestore?: () => void;
   onOpenSupportBundle?: () => void;
   authStatus?: AuthStatus | null;
   onUpdateAuthConfig?: (payload: {
@@ -177,6 +179,7 @@ export function Layout({
   hostCount = 0,
   onRenameInstance,
   onOpenWizard,
+  onOpenBackupRestore,
   onOpenSupportBundle,
   authStatus,
   onUpdateAuthConfig,
@@ -519,6 +522,17 @@ export function Layout({
               >
                 <Compass className="h-3.5 w-3.5 text-indigo-400" />
                 Setup Wizard
+              </button>
+            )}
+            {onOpenBackupRestore && (
+              <button
+                type="button"
+                onClick={onOpenBackupRestore}
+                title="Back up or restore NUT configs & WebNUT settings as a .zip"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700/80 text-[11px] font-medium text-slate-300"
+              >
+                <HardDriveDownload className="h-3.5 w-3.5 text-emerald-400" />
+                Backup &amp; Restore
               </button>
             )}
             {onOpenSupportBundle && (

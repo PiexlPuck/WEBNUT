@@ -1145,3 +1145,67 @@ export interface SupportBundlePayload {
   preset: SupportBundlePreset;
   sections?: SupportBundleSectionId[];
 }
+
+export type BackupPreset = "full" | "nut_only" | "webnut_only" | "custom";
+
+export type BackupSectionId =
+  | "nut_configs"
+  | "system_and_orchestrator"
+  | "hosts_and_clients"
+  | "alerts_and_integrations"
+  | "schedules_and_repeaters"
+  | "auth_and_ssh"
+  | "history_and_logs";
+
+export interface BackupSectionInfo {
+  id: BackupSectionId;
+  label: string;
+  description: string;
+  in_full: boolean;
+  in_nut_only: boolean;
+  in_webnut_only: boolean;
+  contains_secrets: boolean;
+}
+
+export interface BackupOptionsResponse {
+  sections: BackupSectionInfo[];
+  full_sections: BackupSectionId[];
+  nut_only_sections: BackupSectionId[];
+  webnut_only_sections: BackupSectionId[];
+}
+
+export interface BackupCreatePayload {
+  preset: BackupPreset;
+  sections?: BackupSectionId[];
+}
+
+export interface BackupInspectSection {
+  id: BackupSectionId;
+  label: string;
+  item_count: number;
+  summary: string;
+  available: boolean;
+}
+
+export interface BackupInspectResponse {
+  valid: boolean;
+  format_version: number;
+  created_at: string;
+  webnut_version: string;
+  instance_name: string;
+  role: string;
+  preset: string;
+  sections: BackupInspectSection[];
+  nut_files: string[];
+  warnings: string[];
+}
+
+export interface BackupRestoreResponse {
+  ok: boolean;
+  restored_sections: BackupSectionId[];
+  restored_counts: Record<string, number>;
+  nut_reloaded: boolean;
+  nut_reload_detail: string;
+  warnings: string[];
+  auth_changed: boolean;
+}

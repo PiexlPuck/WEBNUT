@@ -1560,3 +1560,72 @@ class SupportBundleRequest(BaseModel):
     preset: SupportBundlePreset = "simple"
     sections: list[SupportBundleSectionId] = Field(default_factory=list)
 
+
+# --- Backup & Restore (ZIP) ---
+
+BackupPreset = Literal["full", "nut_only", "webnut_only", "custom"]
+
+BackupSectionId = Literal[
+    "nut_configs",
+    "system_and_orchestrator",
+    "hosts_and_clients",
+    "alerts_and_integrations",
+    "schedules_and_repeaters",
+    "auth_and_ssh",
+    "history_and_logs",
+]
+
+
+class BackupSectionInfo(BaseModel):
+    id: BackupSectionId
+    label: str
+    description: str
+    in_full: bool
+    in_nut_only: bool
+    in_webnut_only: bool
+    contains_secrets: bool = True
+
+
+class BackupOptionsResponse(BaseModel):
+    sections: list[BackupSectionInfo]
+    full_sections: list[BackupSectionId]
+    nut_only_sections: list[BackupSectionId]
+    webnut_only_sections: list[BackupSectionId]
+
+
+class BackupCreateRequest(BaseModel):
+    preset: BackupPreset = "full"
+    sections: list[BackupSectionId] = Field(default_factory=list)
+
+
+class BackupInspectSection(BaseModel):
+    id: BackupSectionId
+    label: str
+    item_count: int
+    summary: str
+    available: bool = True
+
+
+class BackupInspectResponse(BaseModel):
+    valid: bool
+    format_version: int = 1
+    created_at: str = ""
+    webnut_version: str = ""
+    instance_name: str = ""
+    role: str = ""
+    preset: str = ""
+    sections: list[BackupInspectSection] = Field(default_factory=list)
+    nut_files: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class BackupRestoreResponse(BaseModel):
+    ok: bool
+    restored_sections: list[BackupSectionId] = Field(default_factory=list)
+    restored_counts: dict[str, int] = Field(default_factory=dict)
+    nut_reloaded: bool = False
+    nut_reload_detail: str = ""
+    warnings: list[str] = Field(default_factory=list)
+    auth_changed: bool = False
+
+

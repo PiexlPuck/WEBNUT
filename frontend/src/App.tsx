@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api } from "./api/client";
+import { BackupRestoreModal } from "./components/BackupRestoreModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout, type NavTab } from "./components/Layout";
 import { LoginScreen } from "./components/LoginScreen";
@@ -62,6 +63,7 @@ export function App() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardMinimized, setWizardMinimized] = useState(false);
   const [wizardAutoChecked, setWizardAutoChecked] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
 
   useEffect(() => {
@@ -193,6 +195,7 @@ export function App() {
       hostCount={live.hosts.length}
       onRenameInstance={handleRenameInstance}
       onOpenWizard={() => void handleOpenWizard()}
+      onOpenBackupRestore={() => setBackupModalOpen(true)}
       onOpenSupportBundle={() => setSupportModalOpen(true)}
       authStatus={authStatus}
       onUpdateAuthConfig={handleUpdateAuthConfig}
@@ -314,6 +317,13 @@ export function App() {
           )}
         </Suspense>
       </ErrorBoundary>
+
+      <BackupRestoreModal
+        open={backupModalOpen}
+        nutActive={nutActive}
+        onClose={() => setBackupModalOpen(false)}
+        onRestored={() => void live.refreshAll()}
+      />
 
       <SupportBundleModal
         open={supportModalOpen}

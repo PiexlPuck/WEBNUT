@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Settings2,
   ShieldAlert,
   Trash2,
   Usb,
@@ -52,6 +53,7 @@ interface NutConfigPageProps {
   onRefresh: () => Promise<void>;
   repeaterMode?: boolean;
   onOpenSupportBundle?: () => void;
+  onOpenSettings?: () => void;
 }
 
 function sanitizeUpsId(raw: string, fallback = "ups1"): string {
@@ -135,6 +137,7 @@ export function NutConfigPage({
   onRefresh,
   repeaterMode = false,
   onOpenSupportBundle,
+  onOpenSettings,
 }: NutConfigPageProps) {
   const [sourceTab, setSourceTab] = useState<"usb" | "snmp" | "external">("usb");
   const [migrationCheck, setMigrationCheck] = useState<MigrationPrecheckResponse | null>(null);
@@ -142,7 +145,6 @@ export function NutConfigPage({
   const [expandedDiff, setExpandedDiff] = useState<string | null>(null);
   const [repeater, setRepeater] = useState<RepeaterStatusResponse | null>(null);
   const [policy, setPolicy] = useState<OrchestratorConfig | null>(null);
-  const [savingPolicy, setSavingPolicy] = useState(false);
   const [configuredUps, setConfiguredUps] = useState<UpsConfData["ups_list"]>([]);
   const [upsGlobalDirectives, setUpsGlobalDirectives] = useState<
     UpsConfData["global_directives"]
@@ -345,28 +347,6 @@ export function NutConfigPage({
       });
     } finally {
       setRestartingSvc(null);
-    }
-  };
-
-  const handleSaveDisconnectPolicy = async () => {
-    if (!policy) return;
-    setSavingPolicy(true);
-    setFeedback(null);
-    try {
-      const updated = await api.updateOrchestratorConfig(policy);
-      setPolicy(updated);
-      await loadTopState();
-      setFeedback({
-        ok: true,
-        msg: "Saved UPS disconnection grace policy and Smart NUT Repeater settings.",
-      });
-    } catch (err) {
-      setFeedback({
-        ok: false,
-        msg: err instanceof ApiError ? err.message : "Failed to save disconnect policy",
-      });
-    } finally {
-      setSavingPolicy(false);
     }
   };
 
@@ -1436,97 +1416,40 @@ export function NutConfigPage({
         </div>
       </div>
 
-      {/* Global UPS Disconnect Grace & Repeater Policy Card */}
+      {/* Compact Global Rules Summary Bar */}
       {!repeaterMode && policy && (
-        <div className="rounded-2xl border border-slate-800 bg-surface-900 p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
+        <div className="rounded-2xl border border-slate-800 bg-surface-900 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-white mr-1">
               <ShieldAlert className="h-4 w-4 text-amber-400" />
-              <div>
-                <h3 className="text-sm font-semibold text-white">
-                  WebNUT NUT Server (Port {policy.repeater_port}) &amp; UPS Disconnect Policy
-                </h3>
-                <p className="text-xs text-slate-400">
-                  Control what clients do if WebNUT loses communication with the UPS (synced with
-                  Managed Hosts global defaults)
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={() => void handleSaveDisconnectPolicy()}
-              disabled={savingPolicy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white disabled:opacity-50"
+              Global Policy:
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-md border text-[11px] font-mono ${
+                policy.repeater_enabled
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                  : "bg-slate-800 border-slate-700 text-slate-400"
+              }`}
             >
-              <Save className="h-3.5 w-3.5" />
-              {savingPolicy ? "Saving..." : "Save Policy"}
+              NUT Server {policy.repeater_enabled ? `:${policy.repeater_port}` : "Off"}
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-surface-950 border border-slate-800 text-slate-300 text-[11px]">
+              Disconnect:{" "}
+              {policy.disconnect_policy === "shutdown_after_grace"
+                ? `Shutdown after ${Math.round(policy.disconnect_grace_sec / 60)}m`
+                : "Keep running & alert"}
+            </span>
+          </div>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-xs font-medium text-slate-200 self-start sm:self-center"
+            >
+              <Settings2 className="h-3.5 w-3.5 text-indigo-400" />
+              Edit Global Rules
             </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
-                If UPS Communication Is Lost
-              </label>
-              <select
-                value={policy.disconnect_policy}
-                onChange={(e) =>
-                  setPolicy({
-                    ...policy,
-                    disconnect_policy: e.target.value as "keep_running" | "shutdown_after_grace",
-                  })
-                }
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white"
-              >
-                <option value="keep_running">Keep hosts running &amp; alert only</option>
-                <option value="shutdown_after_grace">
-                  Wait grace period, then shut down hosts
-                </option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
-                Disconnect Grace Period (minutes)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={1440}
-                disabled={policy.disconnect_policy === "keep_running"}
-                value={Math.round(policy.disconnect_grace_sec / 60)}
-                onChange={(e) =>
-                  setPolicy({
-                    ...policy,
-                    disconnect_grace_sec: Math.max(0, Number(e.target.value)) * 60,
-                  })
-                }
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs text-white disabled:opacity-50"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
-                WebNUT Server Port (default 3493)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                value={policy.repeater_port}
-                onChange={(e) => setPolicy({ ...policy, repeater_port: Number(e.target.value) })}
-                className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
-              />
-            </div>
-            <div className="flex items-end pb-2">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={policy.repeater_enabled}
-                  onChange={(e) => setPolicy({ ...policy, repeater_enabled: e.target.checked })}
-                  className="rounded border-slate-600 bg-surface-950 text-indigo-500"
-                />
-                Enable WebNUT NUT Server
-              </label>
-            </div>
-          </div>
+          )}
         </div>
       )}
 

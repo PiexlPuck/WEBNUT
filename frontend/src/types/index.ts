@@ -880,6 +880,7 @@ export interface OnboardingState {
   has_pushover: boolean;
   has_repeaters: boolean;
   repeater_paired: boolean;
+  migrated_from_host_nut?: boolean;
 }
 
 export interface OnboardingStateUpdatePayload {

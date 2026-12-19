@@ -1441,6 +1441,7 @@ class OnboardingStateResponse(BaseModel):
     has_pushover: bool = False
     has_repeaters: bool = False
     repeater_paired: bool = False
+    migrated_from_host_nut: bool = False
 
 
 class OnboardingStateUpdateRequest(BaseModel):

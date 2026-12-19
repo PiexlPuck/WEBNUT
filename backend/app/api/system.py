@@ -147,6 +147,9 @@ async def _build_onboarding_response(request: Request) -> OnboardingStateRespons
         link_row = await db.fetch_one("SELECT paired FROM repeater_link_config WHERE id = 1")
         repeater_paired = bool(link_row and link_row.get("paired"))
 
+    nut_dir = nut_manager.nut_dir if nut_manager is not None else settings.webnut_nut_dir
+    migrated_from_host_nut = (nut_dir / ".host_nut_backup").is_dir()
+
     return OnboardingStateResponse(
         instance_name=instance_name,
         completed=bool(row.get("completed")),
@@ -160,6 +163,7 @@ async def _build_onboarding_response(request: Request) -> OnboardingStateRespons
         has_pushover=has_pushover,
         has_repeaters=has_repeaters,
         repeater_paired=repeater_paired,
+        migrated_from_host_nut=migrated_from_host_nut,
     )
 
 

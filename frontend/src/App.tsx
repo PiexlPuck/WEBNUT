@@ -44,11 +44,14 @@ const RepeaterLinkPage = lazy(() =>
 const RepeatersPage = lazy(() =>
   import("./pages/RepeatersPage").then((m) => ({ default: m.RepeatersPage }))
 );
+const SystemSettingsPage = lazy(() =>
+  import("./pages/SystemSettingsPage").then((m) => ({ default: m.SystemSettingsPage }))
+);
 const UpsControlPage = lazy(() =>
   import("./pages/UpsControlPage").then((m) => ({ default: m.UpsControlPage }))
 );
 
-const REPEATER_ALLOWED_TABS: NavTab[] = ["repeater_link", "nut", "events"];
+const REPEATER_ALLOWED_TABS: NavTab[] = ["repeater_link", "nut", "events", "settings"];
 
 export function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
@@ -64,7 +67,13 @@ export function App() {
   const [wizardMinimized, setWizardMinimized] = useState(false);
   const [wizardAutoChecked, setWizardAutoChecked] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [backupModalTab, setBackupModalTab] = useState<"backup" | "restore">("backup");
   const [supportModalOpen, setSupportModalOpen] = useState(false);
+
+  const openBackupRestore = useCallback((tab: "backup" | "restore" = "backup") => {
+    setBackupModalTab(tab);
+    setBackupModalOpen(true);
+  }, []);
 
   useEffect(() => {
     void api
@@ -194,11 +203,7 @@ export function App() {
       ipCheckerEnabled={ipCheckerAvailable}
       hostCount={live.hosts.length}
       onRenameInstance={handleRenameInstance}
-      onOpenWizard={() => void handleOpenWizard()}
-      onOpenBackupRestore={() => setBackupModalOpen(true)}
-      onOpenSupportBundle={() => setSupportModalOpen(true)}
       authStatus={authStatus}
-      onUpdateAuthConfig={handleUpdateAuthConfig}
       onLogout={handleLogout}
       activeTab={effectiveTab}
       onSelectTab={setActiveTab}
@@ -253,6 +258,7 @@ export function App() {
               onRefresh={live.refreshAll}
               onOpenNutClientSetup={openNutClientSetup}
               onOpenIpChecker={ipCheckerAvailable ? () => setActiveTab("ip_checker") : undefined}
+              onOpenSettings={() => setActiveTab("settings")}
             />
           )}
           {effectiveTab === "ip_checker" && (
@@ -300,6 +306,7 @@ export function App() {
               onRefresh={live.refreshAll}
               repeaterMode={role === "repeater"}
               onOpenSupportBundle={() => setSupportModalOpen(true)}
+              onOpenSettings={() => setActiveTab("settings")}
             />
           )}
           {effectiveTab === "control" && (
@@ -315,11 +322,31 @@ export function App() {
               onOpenSupportBundle={() => setSupportModalOpen(true)}
             />
           )}
+          {effectiveTab === "settings" && (
+            <SystemSettingsPage
+              role={role}
+              instanceName={instanceName}
+              nutActive={nutActive}
+              telemetry={live.telemetry}
+              versionStatus={live.versionStatus}
+              checkingUpdates={live.checkingUpdates}
+              authStatus={authStatus}
+              onRenameInstance={handleRenameInstance}
+              onCheckUpdates={live.checkUpdatesNow}
+              onUpdateAuthConfig={handleUpdateAuthConfig}
+              onLogout={handleLogout}
+              onOpenBackupRestore={openBackupRestore}
+              onOpenSupportBundle={() => setSupportModalOpen(true)}
+              onOpenWizard={() => void handleOpenWizard()}
+              onRefresh={live.refreshAll}
+            />
+          )}
         </Suspense>
       </ErrorBoundary>
 
       <BackupRestoreModal
         open={backupModalOpen}
+        initialTab={backupModalTab}
         nutActive={nutActive}
         onClose={() => setBackupModalOpen(false)}
         onRestored={() => void live.refreshAll()}
@@ -334,6 +361,7 @@ export function App() {
         open={wizardOpen}
         minimized={wizardMinimized}
         role={role}
+        nutActive={nutActive}
         onboarding={live.onboarding}
         telemetry={live.telemetry}
         hostsCount={live.hosts.length}
@@ -342,6 +370,11 @@ export function App() {
         onNavigateTab={setActiveTab}
         onRenameInstance={handleRenameInstance}
         onUpdateOnboarding={handleUpdateOnboarding}
+        onOpenBackupRestore={openBackupRestore}
+        onOpenSupportBundle={() => {
+          setWizardMinimized(true);
+          setSupportModalOpen(true);
+        }}
         onRefresh={live.refreshAll}
       />
     </Layout>

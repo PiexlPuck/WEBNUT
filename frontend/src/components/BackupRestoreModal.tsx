@@ -25,6 +25,7 @@ import type {
 
 interface BackupRestoreModalProps {
   open: boolean;
+  initialTab?: "backup" | "restore";
   nutActive?: boolean;
   onClose: () => void;
   onRestored?: () => void;
@@ -111,11 +112,12 @@ function sameIdSet(a: BackupSectionId[], b: BackupSectionId[]): boolean {
 
 export function BackupRestoreModal({
   open,
+  initialTab = "backup",
   nutActive = true,
   onClose,
   onRestored,
 }: BackupRestoreModalProps) {
-  const [activeTab, setActiveTab] = useState<"backup" | "restore">("backup");
+  const [activeTab, setActiveTab] = useState<"backup" | "restore">(initialTab);
 
   // Backup tab state
   const [sectionsMeta, setSectionsMeta] = useState<BackupSectionInfo[]>(FALLBACK_SECTIONS);
@@ -156,6 +158,7 @@ export function BackupRestoreModal({
 
   useEffect(() => {
     if (!open) return;
+    setActiveTab(initialTab);
     setBackupError(null);
     setDownloadedFile(null);
     setRestoreError(null);
@@ -174,7 +177,7 @@ export function BackupRestoreModal({
       .catch(() => {
         // Keep fallback metadata
       });
-  }, [open, nutActive]);
+  }, [open, initialTab, nutActive]);
 
   const selectPreset = (next: BackupPreset) => {
     setPreset(next);

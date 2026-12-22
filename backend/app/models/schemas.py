@@ -1236,6 +1236,8 @@ class RepeaterNodeView(BaseModel):
     id: int
     name: str
     slug: str
+    node_type: Literal["repeater", "esp32_satellite"] = "repeater"
+    device_id: str = ""
     ui_url: str = ""
     remote_ip: str = ""
     app_version: str = ""
@@ -1247,6 +1249,31 @@ class RepeaterNodeView(BaseModel):
     ups_names: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str
+
+
+class SatelliteDiscoverResponse(BaseModel):
+    service: str = "webnut"
+    instance_name: str = "WebNUT"
+    version: str = ""
+    web_port: int = 8765
+    satellite_protocol: int = 1
+    pair_path: str = "/api/satellites/pair"
+    ws_path: str = "/ws/satellite"
+
+
+class SatellitePairRequest(BaseModel):
+    device_id: str = Field(min_length=4, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    node_name: str = Field(min_length=1, max_length=80)
+    client_pub: str = Field(min_length=40, max_length=160)
+    client_nonce: str = Field(min_length=16, max_length=64)
+    join_mac: str = Field(min_length=32, max_length=96)
+    fw_version: str = Field(default="", max_length=32)
+
+
+class SatellitePairResponse(BaseModel):
+    server_pub: str
+    server_nonce: str
+    confirm_ct: str
 
 
 class RepeaterNodeUpdateRequest(BaseModel):

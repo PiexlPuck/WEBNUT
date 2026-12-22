@@ -6,7 +6,7 @@
 
 **A self-hosted, Docker-first UPS manager, Smart NUT Repeater, outage orchestrator, and Wake-on-LAN recovery suite.**
 
-[![Version](https://img.shields.io/badge/version-v3.4.1-6366f1?style=for-the-badge)](VERSION)
+[![Version](https://img.shields.io/badge/version-v3.5.0-6366f1?style=for-the-badge)](VERSION)
 [![Docker](https://img.shields.io/badge/Docker-Compose%20v2-2496ED?style=for-the-badge&logo=docker&logoColor=white)](docker-compose.yml)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/app/main.py)
 [![React](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/package.json)
@@ -28,7 +28,7 @@
 | **Migration Active IP Checker** | Opt-in, **manual-only** LAN subnet scanner enabled during Migration Mode (`WEBNUT_IP_CHECKER_ENABLED=true`) that sweeps an IPv4 CIDR, resolves hostnames, replaces prior scan results in SQLite, and lets you add discovered hosts with one click (+ automatic ARP MAC lookup). |
 | **Hosts, Clients & Staged WoL** | Manage hosts with **One-Button SSH/SFTP Client Deployment** (password or Ed25519/custom SSH key auth), **Cross-VLAN WoL Relay via Repeater Nodes** + live **WoL Diagnostics**, battery `%` recovery thresholds, and **Always-on-OB vs Shutdown-Only** outage recovery modes. |
 | **Full-Flow Outage Drills** | Run on-demand or scheduled **Dry-Run** and **Live** outage/recovery drills with step-by-step reports and `[TEST]`-tagged notifications. |
-| **Distributed Repeater Nodes** | Pair remote Linux/Raspberry Pi repeater containers (`docker-compose.repeater.yml`) to monitor USB/Serial UPSes or relay Wake-on-LAN broadcasts on separate hosts or VLANs over WebSocket. |
+| **Distributed Repeater Nodes & ESP32-S3 Satellites** | Pair remote Linux/Raspberry Pi repeater containers (`docker-compose.repeater.yml`) or lightweight **ESP32-S3 E2EE Telemetry Satellites** (`firmware/esp32-s3-satellite/`, AES-256-GCM + P-256 ECDH) to monitor distant USB/Serial UPSes or relay Wake-on-LAN broadcasts across VLANs. |
 | **Integrations, Alerts & Security** | Built-in **Home Assistant** (`custom_components/webnut`), **Homepage**, **Prometheus** `/metrics` + **Grafana** dashboard export, multi-provider alerts (**Pushover, Discord, Slack, ntfy, Generic Webhook**), and optional **Web UI Login Protection**. |
 
 ---

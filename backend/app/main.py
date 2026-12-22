@@ -24,6 +24,7 @@ from app.api.notifications import router as notifications_router
 from app.api.nut import router as nut_router
 from app.api.orchestrator import router as orchestrator_router
 from app.api.repeaters import router as repeaters_router
+from app.api.satellites import router as satellites_router
 from app.api.system import router as system_router
 from app.config import settings
 from app.database import Database, fetch_public_hosts
@@ -232,6 +233,7 @@ async def lifespan(app: FastAPI):
         dispatcher=dispatcher,
         ws_hub=ws_hub,
         heartbeat_timeout_sec=settings.webnut_repeater_heartbeat_timeout_sec,
+        secret_box=secret_box,
     )
     orchestrator = RecoveryOrchestrator(
         db,
@@ -327,6 +329,8 @@ _AUTH_EXEMPT_EXACT = {
     "/api/auth/login",
     "/api/auth/logout",
     "/api/repeaters/join",
+    "/api/satellites/discover",
+    "/api/satellites/pair",
     "/api/integrations/prometheus/metrics",
     "/api/integrations/homepage/summary",
     "/api/integrations/homeassistant/info",
@@ -413,6 +417,7 @@ app.include_router(integrations_router)
 app.include_router(control_router)
 app.include_router(drills_router)
 app.include_router(repeaters_router)
+app.include_router(satellites_router)
 
 
 @app.get("/api/health")
@@ -447,6 +452,15 @@ async def websocket_repeater_tunnel(websocket: WebSocket) -> None:
         await websocket.close(code=4000)
         return
     await repeater_hub.handle_websocket(websocket)
+
+
+@app.websocket("/ws/satellite")
+async def websocket_satellite_tunnel(websocket: WebSocket) -> None:
+    repeater_hub = getattr(websocket.app.state, "repeater_hub", None)
+    if repeater_hub is None:
+        await websocket.close(code=4000)
+        return
+    await repeater_hub.handle_satellite_websocket(websocket)
 
 
 @app.websocket("/ws/live")

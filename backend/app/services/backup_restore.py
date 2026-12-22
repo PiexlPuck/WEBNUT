@@ -152,6 +152,7 @@ _SECTION_TABLES: dict[BackupSectionId, tuple[str, ...]] = {
         "flow_drill_schedules",
         "repeater_nodes",
         "repeater_link_config",
+        "satellite_revocations",
     ),
     "auth_and_ssh": ("auth_config",),
     "history_and_logs": (
@@ -171,6 +172,8 @@ _ENCRYPTED_COLUMNS: dict[tuple[str, str], str] = {
     ("notification_providers", "config_json"): "prefixed",
     ("integration_settings", "api_key_enc"): "prefixed",
     ("repeater_link_config", "auth_token_enc"): "prefixed",
+    ("repeater_nodes", "e2ee_keys_enc"): "prefixed",
+    ("satellite_revocations", "revoke_key_enc"): "prefixed",
     ("nut_connection_config", "password"): "prefixed",
     ("auth_config", "session_secret"): "prefixed",
 }

@@ -794,6 +794,50 @@ class Database:
             )
             await self.conn.commit()
 
+        if 19 not in applied:
+            now = utc_now_iso()
+            node_cols = {
+                r["name"]
+                for r in await self.fetch_all("PRAGMA table_info(repeater_nodes)")
+            }
+            if "node_type" not in node_cols:
+                await self.conn.execute(
+                    "ALTER TABLE repeater_nodes ADD COLUMN node_type TEXT NOT NULL DEFAULT 'repeater'"
+                )
+            if "device_id" not in node_cols:
+                await self.conn.execute(
+                    "ALTER TABLE repeater_nodes ADD COLUMN device_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "e2ee_keys_enc" not in node_cols:
+                await self.conn.execute(
+                    "ALTER TABLE repeater_nodes ADD COLUMN e2ee_keys_enc TEXT NOT NULL DEFAULT ''"
+                )
+
+            token_cols = {
+                r["name"]
+                for r in await self.fetch_all("PRAGMA table_info(repeater_join_tokens)")
+            }
+            if "token_enc" not in token_cols:
+                await self.conn.execute(
+                    "ALTER TABLE repeater_join_tokens ADD COLUMN token_enc TEXT NOT NULL DEFAULT ''"
+                )
+
+            await self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS satellite_revocations (
+                    device_id TEXT PRIMARY KEY,
+                    node_name TEXT NOT NULL DEFAULT '',
+                    revoke_key_enc TEXT NOT NULL,
+                    revoked_at TEXT NOT NULL
+                )
+                """
+            )
+            await self.conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (19, ?)",
+                (now,),
+            )
+            await self.conn.commit()
+
     async def fetch_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         async with self.lock:
             cur = await self.conn.execute(sql, params)

@@ -894,6 +894,8 @@ export interface RepeaterNodeView {
   id: number;
   name: string;
   slug: string;
+  node_type?: "repeater" | "esp32_satellite";
+  device_id?: string;
   ui_url: string;
   remote_ip: string;
   app_version: string;

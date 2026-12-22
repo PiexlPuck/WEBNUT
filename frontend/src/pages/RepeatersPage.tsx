@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Check,
   Copy,
+  Cpu,
   Edit2,
   ExternalLink,
   KeyRound,
+  Lock,
   Plus,
   Radio,
   RefreshCw,
@@ -60,6 +62,7 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
   });
   const [creatingToken, setCreatingToken] = useState(false);
   const [createdToken, setCreatedToken] = useState<RepeaterJoinTokenCreateResponse | null>(null);
+  const [pairGuideTab, setPairGuideTab] = useState<"docker" | "esp32">("docker");
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   // Edit Node Modal
@@ -217,7 +220,7 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
             Remote Nodes (Repeaters)
           </h2>
           <p className="text-sm text-slate-400 mt-1">
-            Pair remote Docker WebNUT nodes (`WEBNUT_ROLE=repeater`) to monitor distant USB/SNMP UPSes or relay Wake-on-LAN across VLANs
+            Pair remote Docker WebNUT nodes (<code className="text-slate-300">WEBNUT_ROLE=repeater</code>) or ESP32-S3 E2EE telemetry satellites to monitor distant UPSes or relay Wake-on-LAN across VLANs
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -285,10 +288,10 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
         {nodes.length === 0 ? (
           <div className="p-8 text-center space-y-3">
             <Server className="h-8 w-8 text-slate-600 mx-auto" />
-            <div className="text-sm text-slate-300 font-medium">No Repeater nodes paired yet</div>
+            <div className="text-sm text-slate-300 font-medium">No remote nodes paired yet</div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Click <strong>Add Repeater Node</strong> to generate a join token and copy the{" "}
-              <code>docker-compose.repeater.yml</code> config for your remote machine.
+              Click <strong>Add Repeater Node</strong> to generate a join token for either a Docker{" "}
+              <code>webnut-repeater</code> container or an <strong>ESP32-S3 E2EE Satellite</strong>.
             </p>
           </div>
         ) : (
@@ -306,6 +309,18 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
                       <span className="font-mono text-xs px-2 py-0.5 rounded bg-surface-950 border border-slate-700 text-indigo-300">
                         {node.slug}_*
                       </span>
+                      {node.node_type === "esp32_satellite" && (
+                        <>
+                          <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border bg-cyan-500/15 text-cyan-300 border-cyan-500/40 font-semibold uppercase">
+                            <Cpu className="h-3 w-3" />
+                            ESP32-S3 Satellite
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border bg-emerald-500/15 text-emerald-300 border-emerald-500/40 font-semibold uppercase">
+                            <Lock className="h-3 w-3" />
+                            AES-256-GCM E2EE
+                          </span>
+                        </>
+                      )}
                       {!node.enabled ? (
                         <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-700 font-semibold uppercase">
                           Disabled
@@ -330,6 +345,9 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
                       <span>IP: {node.remote_ip || "—"}</span>
+                      {node.node_type === "esp32_satellite" && node.device_id && (
+                        <span className="font-mono text-slate-300">Device ID: {node.device_id}</span>
+                      )}
                       <span>Last seen: {formatTimeAgo(node.last_seen_at)}</span>
                       {node.latency_ms !== null && (
                         <span>Latency: {node.latency_ms.toFixed(1)} ms</span>
@@ -372,7 +390,7 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {safeHttpUrl(node.ui_url) && (
+                    {node.node_type !== "esp32_satellite" && safeHttpUrl(node.ui_url) && (
                       <a
                         href={safeHttpUrl(node.ui_url)!}
                         target="_blank"
@@ -618,28 +636,73 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] text-slate-400">
-                  Docker Compose Snippet (<code>docker-compose.repeater.yml</code>)
-                </label>
-                <button
-                  type="button"
-                  onClick={() => void copyText("compose", createdToken.docker_compose_yaml)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-surface-800 hover:bg-surface-700 text-[11px] text-slate-200"
-                >
-                  {copiedField === "compose" ? (
-                    <Check className="h-3 w-3 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copiedField === "compose" ? "Copied" : "Copy YAML"}
-                </button>
-              </div>
-              <pre className="p-3 rounded-xl bg-surface-950 border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-64">
-                {createdToken.docker_compose_yaml}
-              </pre>
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-surface-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPairGuideTab("docker")}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  pairGuideTab === "docker"
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Server className="h-3.5 w-3.5" />
+                Docker Repeater
+              </button>
+              <button
+                type="button"
+                onClick={() => setPairGuideTab("esp32")}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  pairGuideTab === "esp32"
+                    ? "bg-cyan-600 text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Cpu className="h-3.5 w-3.5" />
+                ESP32-S3 Satellite (E2EE)
+              </button>
             </div>
+
+            {pairGuideTab === "docker" ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] text-slate-400">
+                    Docker Compose Snippet (<code>docker-compose.repeater.yml</code>)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void copyText("compose", createdToken.docker_compose_yaml)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-surface-800 hover:bg-surface-700 text-[11px] text-slate-200"
+                  >
+                    {copiedField === "compose" ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copiedField === "compose" ? "Copied" : "Copy YAML"}
+                  </button>
+                </div>
+                <pre className="p-3 rounded-xl bg-surface-950 border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-64">
+                  {createdToken.docker_compose_yaml}
+                </pre>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4 space-y-2.5 text-xs text-slate-300">
+                <div className="flex items-center gap-2 font-semibold text-cyan-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  ESP32-S3 Secure Telemetry Satellite Pairing
+                </div>
+                <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
+                  <li>Power on your flashed ESP32-S3 and open its local setup webpage (via LAN IP or the <code>WebNUT-Setup-XXXX</code> Wi-Fi hotspot).</li>
+                  <li>Click <strong>Auto-Discover WebNUT</strong> or paste the <strong>Main WebNUT URL</strong> above.</li>
+                  <li>Paste the <strong>Join Token</strong> above and choose a node name — the token never travels in plaintext (HMAC-SHA256 + ephemeral P-256 ECDH).</li>
+                  <li>Click <strong>Pair with WebNUT</strong>. Once paired, the ESP32-S3 automatically <strong>shuts down its local setup webpage</strong> and streams AES-256-GCM encrypted telemetry over <code>/ws/satellite</code>.</li>
+                </ol>
+                <p className="text-[11px] text-slate-400 pt-1 border-t border-cyan-500/20">
+                  To unpair later, click <strong>Remove</strong> on the satellite card in this UI. WebNUT will send an authenticated revocation (immediately if online, or on next check-in if offline) to re-enable the local setup webpage.
+                </p>
+              </div>
+            )}
 
             <div className="flex justify-end pt-2 border-t border-slate-800">
               <button
@@ -703,13 +766,21 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
 
       <ConfirmDialog
         open={deleteNodeTarget !== null}
-        title="Remove Repeater Node"
+        title={
+          deleteNodeTarget?.node_type === "esp32_satellite"
+            ? "Unpair & Remove ESP32-S3 Satellite"
+            : "Remove Repeater Node"
+        }
         message={
           deleteNodeTarget
-            ? `Remove '${deleteNodeTarget.name}' (${deleteNodeTarget.slug}_*)? Its WS connection will be closed and its remote UPSes will stop appearing in Main WebNUT.`
+            ? deleteNodeTarget.node_type === "esp32_satellite"
+              ? `Unpair and remove '${deleteNodeTarget.name}' (${deleteNodeTarget.slug}_*)? WebNUT will send an authenticated remote unpair command (immediately if online, or on next check-in if offline), clearing the device's keys and re-enabling its local setup webpage.`
+              : `Remove '${deleteNodeTarget.name}' (${deleteNodeTarget.slug}_*)? Its WS connection will be closed and its remote UPSes will stop appearing in Main WebNUT.`
             : ""
         }
-        confirmLabel="Remove Node"
+        confirmLabel={
+          deleteNodeTarget?.node_type === "esp32_satellite" ? "Unpair & Remove" : "Remove Node"
+        }
         busy={deletingNode}
         onConfirm={confirmDeleteNode}
         onCancel={() => setDeleteNodeTarget(null)}

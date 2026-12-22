@@ -238,29 +238,6 @@ detect_docker_userns_mode() {
   printf "%s" "host"
 }
 
-detect_docker_sysfs_mount_mode() {
-  local sec_opts="" def_rt=""
-  sec_opts="$(run_docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
-  def_rt="$(run_docker info --format '{{.DefaultRuntime}}' 2>/dev/null || true)"
-
-  # In rootless Docker, Sysbox, or Docker inside an unprivileged LXC userns,
-  # a ':ro' bind-remount on /sys/* fails in runc with EPERM (MNT_LOCKED flags 0x5021),
-  # whereas 'rw' skips MS_REMOUNT while kernel DAC (uid=65534) still keeps /sys non-writable.
-  if printf "%s" "$sec_opts" | grep -q "name=rootless"; then
-    printf "%s" "rw"
-    return 0
-  fi
-  if printf "%s" "$def_rt" | grep -qi "sysbox"; then
-    printf "%s" "rw"
-    return 0
-  fi
-  if [ -f /proc/self/uid_map ] && ! awk '$1 == 0 && $2 == 0 && $3 == 4294967295 { ok = 1 } END { exit !ok }' /proc/self/uid_map 2>/dev/null; then
-    printf "%s" "rw"
-    return 0
-  fi
-  printf "%s" "ro"
-}
-
 detect_docker_mapped_gid() {
   local sec_opts=""
   sec_opts="$(run_docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
@@ -339,12 +316,10 @@ EOF
 
 ensure_usb_ups_udev_permissions() {
   UDEV_UPDATED=0
-  local desired_userns="" desired_sysfs_mode=""
+  local desired_userns=""
   desired_userns="$(detect_docker_userns_mode)"
-  desired_sysfs_mode="$(detect_docker_sysfs_mount_mode)"
   if [ -f ".env" ]; then
     set_env_var "WEBNUT_USERNS_MODE" "$desired_userns" ".env"
-    set_env_var "WEBNUT_SYSFS_MOUNT_MODE" "$desired_sysfs_mode" ".env"
   fi
 
   [ -d /etc/udev/rules.d ] || return 0

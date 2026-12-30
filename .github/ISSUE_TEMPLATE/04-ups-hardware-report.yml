@@ -1,0 +1,48 @@
+name: "🔌 UPS Hardware Compatibility Report"
+description: "Share a verified working UPS model or request driver/HID descriptor support for a new UPS."
+title: "[Hardware]: "
+labels: ["ups-driver", "documentation"]
+body:
+  - type: dropdown
+    id: status
+    attributes:
+      label: Compatibility Status
+      options:
+        - "✅ Works Out-of-the-Box (add to verified hardware list)"
+        - "⚠️ Works with Custom Extra Params / Quirks"
+        - "❌ Needs Driver or ESP32-S3 HID Descriptor Support"
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: UPS Manufacturer & Exact Model
+      placeholder: "e.g., Eaton 5SC 1500i / APC Back-UPS Pro BR1500MS2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection Transport Tested
+      options:
+        - USB HID (WebNUT Docker Container)
+        - USB-Serial / RS-232 (WebNUT Docker Container)
+        - SNMP v1 / v2c / v3 Network Card
+        - ESP32-S3 Satellite (USB-OTG HID)
+        - ESP32-S3 Satellite (RS-232 Serial)
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Hardware IDs, Driver & Telemetry Notes
+      description: Include `lsusb` (`VID:PID`), NUT driver used, supported commands (beeper/self-test), or missing variables.
+      placeholder: |
+        VID:PID: 051d:0002
+        Driver: usbhid-ups
+        Variables reported: battery.charge, battery.runtime, ups.load, input.voltage...
+    validations:
+      required: true

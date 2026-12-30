@@ -1,0 +1,59 @@
+name: "📡 ESP32-S3 Satellite & Web Flasher Issue"
+description: "Report an issue with flashing, USB-OTG/RS-232 UPS reading, Wi-Fi setup portal, or E2EE pairing on ESP32-S3."
+title: "[ESP32-S3]: "
+labels: ["bug", "esp32-satellite", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 🔌 Quick Hardware Sanity Check
+        - **Dual-port DevKitC boards:** Flash via the **`UART` / `COM`** port; connect the UPS (with **5V VBUS** enabled) to the **`USB` / `OTG`** port (`GPIO19` D-, `GPIO20` D+).
+        - **RS-232 UPSes:** Power your `MAX3232` breakout from **`3.3V`** (never `5V`), wired to `GPIO17` (TX) / `GPIO18` (RX).
+
+  - type: input
+    id: board
+    attributes:
+      label: ESP32-S3 Board Model
+      placeholder: "e.g., ESP32-S3-DevKitC-1-N16R8, Seeed Studio XIAO ESP32S3, Waveshare ESP32-S3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: flash_method
+    attributes:
+      label: How Was Firmware Flashed?
+      options:
+        - In-App Browser Flasher (Remote Nodes -> ESP32-S3 Flasher & Guide)
+        - Hosted HTTPS Web Flasher (GitHub Pages)
+        - PlatformIO CLI / Downloaded Firmware Source ZIP
+        - Bench Simulator Build (esp32-s3-sim)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: interface_mode
+    attributes:
+      label: Satellite Mode / UPS Wiring
+      options:
+        - USB-OTG HID Host (GPIO19/GPIO20 + 5V VBUS)
+        - RS-232 Serial via MAX3232 (3.3V, GPIO17/GPIO18)
+        - Wake-on-LAN Relay Only (No UPS connected)
+        - Setup Portal / Pairing (WebNUT-Setup-XXXX AP)
+    validations:
+      required: true
+
+  - type: input
+    id: ups_model
+    attributes:
+      label: Connected UPS Brand & Model (if applicable)
+      placeholder: "e.g., APC Back-UPS BX1500M, Eaton 5S, CyberPower Value1500E"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description & Serial Monitor Output (115200 baud)
+      description: Paste logs from the in-app **Open Serial Monitor (115200)** viewer or `pio device monitor` (redact any Wi-Fi password or join token).
+      placeholder: |
+        [SAT] Booting WebNUT ESP32-S3 Satellite v1.1.0...
+    validations:
+      required: true

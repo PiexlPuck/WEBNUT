@@ -1,0 +1,91 @@
+name: "🐛 Bug Report / UPS Issue"
+description: "Report a bug with WebNUT, NUT drivers, Docker USB/Serial passthrough, Wake-on-LAN, or integrations."
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 📦 Tip: Attach a Redacted WebNUT Support Bundle
+        In the WebNUT UI, open **System Settings → Support Bundle** and download a **Simple** or **Full System** `.zip`.
+        - Support Bundles **automatically redact** all NUT passwords, SNMP community strings/keys, SSH credentials, API keys, and webhook tokens.
+        - ⚠️ **Never upload a Backup & Restore `.zip` here** — backups intentionally contain live credentials for disaster recovery.
+
+  - type: input
+    id: version
+    attributes:
+      label: WebNUT Version
+      description: Shown in the sidebar / System Settings (or `VERSION` file).
+      placeholder: "v3.6.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Deployment Environment
+      options:
+        - Linux + Standard Docker Compose
+        - Linux + Rootless Docker
+        - Proxmox LXC Container
+        - Raspberry Pi OS / ARM64 Docker
+        - Staged Native NUT Migration Mode (WEBNUT_NUT_ACTIVE=false)
+        - Remote Repeater Node (docker-compose.repeater.yml)
+        - Other (describe below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ups_connection
+    attributes:
+      label: UPS Connection Method
+      options:
+        - USB HID UPS (usbhid-ups)
+        - USB-Serial / RS-232 Adapter (nutdrv_qx, apcsmart, etc.)
+        - SNMP Network Management Card (snmp-ups)
+        - External Upstream NUT Server
+        - ESP32-S3 Telemetry Satellite
+        - Not UPS-specific (UI, Hosts, WoL, Alerts, Integrations)
+    validations:
+      required: true
+
+  - type: input
+    id: ups_model
+    attributes:
+      label: UPS Brand, Model & USB VID:PID (if applicable)
+      placeholder: "e.g., CyberPower CP1500PFCLCD (0764:0601) / APC Smart-UPS SMT1500"
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Describe the issue, error banner, or unexpected behavior clearly (include mobile browser/screen size if UI-related).
+      placeholder: "When I click..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Go to '...'
+        2. Click on '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Support Bundle (.zip) or Diagnostic Output
+      description: Drag-and-drop your `webnut-support-*.zip` file into this box, or paste relevant container / `lsusb` logs.
+      placeholder: "Drag & drop webnut-support-*.zip here or paste logs..."
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Credential Safety Check
+      options:
+        - label: I confirmed I am attaching a redacted **Support Bundle** (or sanitized logs) and **not** an unredacted Backup `.zip`.
+          required: true

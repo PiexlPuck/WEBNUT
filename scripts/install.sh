@@ -618,18 +618,13 @@ run_env_wizard() {
     fi
   fi
 
-  (
-    umask 077
-    cat > .env << EOF
-TZ=${TZ_VAL}
-WEB_PORT=${WEB_PORT_VAL}
-NUT_PORT=${NUT_PORT_VAL}
-WEBNUT_NUT_ACTIVE=${nut_active_val}
-WEBNUT_IP_CHECKER_ENABLED=${ip_checker_val}
-EOF
-  )
+  set_env_var "TZ" "${TZ_VAL}" ".env"
+  set_env_var "WEB_PORT" "${WEB_PORT_VAL}" ".env"
+  set_env_var "NUT_PORT" "${NUT_PORT_VAL}" ".env"
+  set_env_var "WEBNUT_NUT_ACTIVE" "${nut_active_val}" ".env"
+  set_env_var "WEBNUT_IP_CHECKER_ENABLED" "${ip_checker_val}" ".env"
   chmod 600 .env 2>/dev/null || true
-  echo "Created $INSTALL_DIR/.env (WEBNUT_NUT_ACTIVE=${nut_active_val}, WEBNUT_IP_CHECKER_ENABLED=${ip_checker_val})"
+  echo "Saved $INSTALL_DIR/.env (WEBNUT_NUT_ACTIVE=${nut_active_val}, WEBNUT_IP_CHECKER_ENABLED=${ip_checker_val})"
 }
 
 pull_repo_updates() {

@@ -59,6 +59,7 @@ import type {
   RepeaterNodeView,
   RepeaterStatusResponse,
   RunUpsCommandResponse,
+  SatelliteFirmwareInfo,
   ScannedSnmpDevice,
   ScannedUsbDevice,
   SelfTestReportRecord,
@@ -389,6 +390,8 @@ export const api = {
     request<RepeaterLinkStatus>("/api/repeaters/link/reconnect", {
       method: "POST",
     }),
+  getSatelliteFirmwareInfo: () =>
+    request<SatelliteFirmwareInfo>("/api/satellites/firmware/info"),
 
   // Integrations (Homepage, etc.)
   getIntegrationSettings: () =>

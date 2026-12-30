@@ -45,11 +45,12 @@ class LoginRateLimiter:
     def _prune(self, key: str, now_mono: float) -> deque[float]:
         bucket = self._failures.get(key)
         if bucket is None:
-            bucket = deque()
-            self._failures[key] = bucket
+            return deque()
         cutoff = now_mono - self.window_sec
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
+        if not bucket:
+            self._failures.pop(key, None)
         return bucket
 
     def is_limited(self, client_ip: str) -> tuple[bool, int]:
@@ -65,6 +66,8 @@ class LoginRateLimiter:
         key = (client_ip or "unknown").strip() or "unknown"
         now_mono = time.monotonic()
         bucket = self._prune(key, now_mono)
+        if key not in self._failures:
+            self._failures[key] = bucket
         bucket.append(now_mono)
 
     def clear(self, client_ip: str) -> None:
@@ -129,15 +132,15 @@ class AuthService:
 
     async def bootstrap_from_env(self, admin_user: str, admin_password: str) -> bool:
         """Enable Web UI authentication automatically if WEBNUT_ADMIN_PASSWORD is set and no password exists yet."""
-        clean_pw = (admin_password or "").strip()
-        if not clean_pw:
+        raw_pw = admin_password or ""
+        if not raw_pw.strip():
             return False
         row = await self.get_config_row()
         if row.get("password_hash"):
             return False
         clean_user = (admin_user or "admin").strip() or "admin"
         pw_salt = secrets.token_hex(16)
-        pw_hash = _hash_password(clean_pw, pw_salt)
+        pw_hash = _hash_password(raw_pw, pw_salt)
         new_secret = self._encode_secret(secrets.token_hex(32))
         now = utc_now_iso()
         await self.db.execute(
@@ -234,17 +237,17 @@ class AuthService:
         clean_user = username.strip() or "admin"
         pw_hash = str(row.get("password_hash") or "")
         pw_salt = str(row.get("password_salt") or "")
-        clean_pw = password.strip() if password and password != "********" else ""
+        has_new_pw = bool(password and password != "********" and password.strip())
 
-        if clean_pw:
+        if has_new_pw:
             pw_salt = secrets.token_hex(16)
-            pw_hash = _hash_password(clean_pw, pw_salt)
+            pw_hash = _hash_password(password, pw_salt)
 
         if enabled and not pw_hash:
             raise ValueError("A password is required when enabling Web UI login protection.")
 
         should_rotate = bool(
-            clean_pw
+            has_new_pw
             or clean_user != existing_user
             or (was_enabled and not enabled)
             or (not was_enabled and enabled)

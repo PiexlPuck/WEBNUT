@@ -619,7 +619,7 @@ export function DrillsPage({
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
             />
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Shutdown Timeout (s)</label>
               <input
@@ -1108,7 +1108,7 @@ export function DrillsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Target Scope</label>
               <select
@@ -1291,10 +1291,10 @@ export function DrillsPage({
                     key={`${st.stage}-${idx}`}
                     className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-surface-950 border border-slate-800 text-xs"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex flex-wrap sm:flex-nowrap items-start sm:items-center gap-2.5 min-w-0">
                       <DrillStatusBadge status={st.status} />
-                      <span className="font-mono font-semibold text-white">{st.stage}</span>
-                      <span className="text-slate-400 truncate">{st.message}</span>
+                      <span className="font-mono font-semibold text-white shrink-0">{st.stage}</span>
+                      <span className="text-slate-400 break-words min-w-0">{st.message}</span>
                     </div>
                   </div>
                 ))}

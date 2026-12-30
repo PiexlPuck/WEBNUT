@@ -450,7 +450,13 @@ main() {
     local apply_now=""
     read_tty "Apply changes and recreate the WEBNUT container now ('docker compose up -d')? [Y/n]: " apply_now
     if [ "${apply_now:-Y}" != "n" ] && [ "${apply_now:-Y}" != "N" ]; then
-      (cd "$COMPOSE_DIR" && docker compose up -d)
+      if docker info >/dev/null 2>&1; then
+        (cd "$COMPOSE_DIR" && docker compose up -d)
+      elif command -v sudo >/dev/null 2>&1; then
+        (cd "$COMPOSE_DIR" && sudo docker compose up -d)
+      else
+        (cd "$COMPOSE_DIR" && docker compose up -d)
+      fi
       echo ""
       echo "Container updated! Open WebNUT -> UPS Setup -> Scan Hardware (USB & Serial) to see your new device."
     else

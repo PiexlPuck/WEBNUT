@@ -52,10 +52,54 @@ const UpsControlPage = lazy(() =>
 );
 
 const REPEATER_ALLOWED_TABS: NavTab[] = ["repeater_link", "nut", "events", "settings"];
+const ALL_VALID_TABS: NavTab[] = [
+  "dashboard",
+  "repeaters",
+  "repeater_link",
+  "hosts",
+  "ip_checker",
+  "drills",
+  "clients",
+  "recorded_configs",
+  "integrations",
+  "nut",
+  "control",
+  "notifications",
+  "events",
+  "settings",
+];
+
+function readTabFromHash(): NavTab {
+  if (typeof window === "undefined") return "dashboard";
+  const raw = window.location.hash.replace(/^#/, "").trim() as NavTab;
+  return ALL_VALID_TABS.includes(raw) ? raw : "dashboard";
+}
 
 export function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  const [activeTab, setActiveTabState] = useState<NavTab>(() => readTabFromHash());
+
+  const setActiveTab = useCallback((next: NavTab) => {
+    setActiveTabState(next);
+    if (typeof window !== "undefined") {
+      const targetHash = `#${next}`;
+      if (window.location.hash !== targetHash) {
+        window.history.pushState(null, "", targetHash);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActiveTabState(readTabFromHash());
+    };
+    window.addEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onHashChange);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("popstate", onHashChange);
+    };
+  }, []);
   const [clientSetupHostId, setClientSetupHostId] = useState<number | null>(null);
   const [prefillHost, setPrefillHost] = useState<{ name: string; ip_or_host: string } | null>(
     null
@@ -120,7 +164,7 @@ export function App() {
 
   if (authStatus === null) {
     return (
-      <div className="min-h-screen bg-surface-950 text-slate-400 flex items-center justify-center text-sm">
+      <div className="min-h-[100dvh] bg-surface-950 text-slate-400 flex items-center justify-center text-sm">
         Loading WebNUT...
       </div>
     );
@@ -202,6 +246,7 @@ export function App() {
       nutActive={nutActive}
       ipCheckerEnabled={ipCheckerAvailable}
       hostCount={live.hosts.length}
+      wizardMinimized={wizardOpen && wizardMinimized}
       onRenameInstance={handleRenameInstance}
       authStatus={authStatus}
       onLogout={handleLogout}

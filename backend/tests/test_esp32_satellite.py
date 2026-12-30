@@ -371,12 +371,14 @@ def test_backup_restore_reencrypts_satellite_keys(monkeypatch, tmp_path: Path) -
         app.state.repeater_hub.secret_box = new_box
         try:
             restore_res = client.post(
-                "/api/system/backup/restore",
-                files={"file": ("backup.zip", zip_bytes, "application/zip")},
-                data={"sections_json": '["schedules_and_repeaters"]', "reload_nut": "false"},
+                "/api/system/backup/restore?sections=schedules_and_repeaters&reload_nut=false",
+                content=zip_bytes,
+                headers={"Content-Type": "application/zip"},
             )
             assert restore_res.status_code == 200
-            assert restore_res.json()["ok"] is True
+            body = restore_res.json()
+            assert body["ok"] is True
+            assert body["restored_sections"] == ["schedules_and_repeaters"]
 
             # Backup had no revocation tombstone, so restore replaces the table and
             # re-encrypts repeater_nodes.e2ee_keys_enc under new_box.
@@ -390,3 +392,90 @@ def test_backup_restore_reencrypts_satellite_keys(monkeypatch, tmp_path: Path) -
         finally:
             app.state.secret_box = orig_box
             app.state.repeater_hub.secret_box = orig_hub_box
+
+
+def test_satellite_firmware_info_and_source_zip(monkeypatch, tmp_path: Path) -> None:
+    import io
+    import zipfile
+
+    _configure_temp_env(monkeypatch, tmp_path)
+    with TestClient(app) as client:
+        info_res = client.get("/api/satellites/firmware/info")
+        assert info_res.status_code == 200
+        info = info_res.json()
+        assert info["firmware_version"] == "1.1.0"
+        assert info["source_available"] is True
+        assert info["factory_bin_url"].endswith("webnut-esp32s3-factory.bin")
+
+        zip_res = client.get("/api/satellites/firmware/source.zip")
+        assert zip_res.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(zip_res.content), "r") as zf:
+            names = set(zf.namelist())
+            assert "esp32-s3-satellite/platformio.ini" in names
+            assert "esp32-s3-satellite/src/ups_reader.cpp" in names
+
+
+def test_web_auth_enforces_integration_api_key_and_allows_session(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _configure_temp_env(monkeypatch, tmp_path)
+    with TestClient(app) as client:
+        auth_res = client.put(
+            "/api/auth/config",
+            json={"enabled": True, "username": "admin", "password": "correcthorsebatterystaple"},
+        )
+        assert auth_res.status_code == 200
+
+        # Active Web UI session cookie can still preview integration endpoints
+        assert client.get("/api/integrations/homeassistant/state").status_code == 200
+        reveal_res = client.get("/api/integrations/api-key/reveal")
+        assert reveal_res.status_code == 200
+        api_key = reveal_res.json()["api_key"]
+        assert api_key.startswith("wn_")
+
+        # Unauthenticated LAN caller without session cookie or X-API-Key is rejected with 401
+        client.cookies.clear()
+        assert client.get("/api/integrations/homeassistant/state").status_code == 401
+
+        # External integration caller with X-API-Key succeeds
+        ok_res = client.get(
+            "/api/integrations/homeassistant/state",
+            headers={"X-API-Key": api_key},
+        )
+        assert ok_res.status_code == 200
+
+
+def test_backup_restore_preserves_raw_integration_api_key(monkeypatch, tmp_path: Path) -> None:
+    _configure_temp_env(monkeypatch, tmp_path)
+    with TestClient(app) as client:
+        rot1 = client.post("/api/integrations/api-key/rotate")
+        assert rot1.status_code == 200
+        original_key = rot1.json()["api_key"]
+        assert original_key.startswith("wn_")
+
+        create_res = client.post("/api/system/backup/create", json={"preset": "webnut_only"})
+        assert create_res.status_code == 200
+        zip_bytes = create_res.content
+
+        # Rotate to a different key so restore proves original_key is restored intact
+        rot2 = client.post("/api/integrations/api-key/rotate")
+        assert rot2.status_code == 200
+        assert rot2.json()["api_key"] != original_key
+
+        new_box = SecretBox(tmp_path / "new_int_data")
+        orig_box = app.state.secret_box
+        app.state.secret_box = new_box
+        try:
+            restore_res = client.post(
+                "/api/system/backup/restore?sections=alerts_and_integrations&reload_nut=false",
+                content=zip_bytes,
+                headers={"Content-Type": "application/zip"},
+            )
+            assert restore_res.status_code == 200
+            assert restore_res.json()["ok"] is True
+
+            rev = client.get("/api/integrations/api-key/reveal")
+            assert rev.status_code == 200
+            assert rev.json()["api_key"] == original_key
+        finally:
+            app.state.secret_box = orig_box

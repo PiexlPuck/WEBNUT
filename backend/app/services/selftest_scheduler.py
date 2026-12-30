@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import calendar
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.database import Database, utc_now_iso
 from app.models.schemas import (
@@ -36,6 +38,14 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return None
 
 
+def _resolve_schedule_tz():
+    tz_name = (os.environ.get("TZ") or "UTC").strip() or "UTC"
+    try:
+        return ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return timezone.utc
+
+
 def compute_next_run(
     frequency: str,
     day_of_week: int,
@@ -43,7 +53,7 @@ def compute_next_run(
     time_hhmm: str,
     after_dt: datetime | None = None,
 ) -> str:
-    """Compute the next UTC ISO-8601 run timestamp strictly after `after_dt`."""
+    """Compute the next UTC ISO-8601 run timestamp strictly after `after_dt` (evaluated in configured TZ)."""
     parts = time_hhmm.strip().split(":", 1)
     if len(parts) != 2:
         raise ValueError(f"Invalid time_hhmm format: '{time_hhmm}'")
@@ -51,19 +61,21 @@ def compute_next_run(
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         raise ValueError(f"Invalid time_hhmm values: '{time_hhmm}'")
 
+    sched_tz = _resolve_schedule_tz()
     if after_dt is None:
-        base = datetime.now(timezone.utc)
+        base_utc = datetime.now(timezone.utc)
     elif after_dt.tzinfo is None:
-        base = after_dt.replace(tzinfo=timezone.utc)
+        base_utc = after_dt.replace(tzinfo=timezone.utc)
     else:
-        base = after_dt.astimezone(timezone.utc)
+        base_utc = after_dt.astimezone(timezone.utc)
+    base = base_utc.astimezone(sched_tz)
 
     freq = frequency.lower().strip()
     if freq == "daily":
         candidate = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if candidate <= base:
             candidate += timedelta(days=1)
-        return candidate.isoformat()
+        return candidate.astimezone(timezone.utc).isoformat()
 
     if freq in ("weekly", "biweekly"):
         target_dow = int(day_of_week) % 7
@@ -74,7 +86,7 @@ def compute_next_run(
         if candidate <= base:
             step_days = 14 if freq == "biweekly" else 7
             candidate += timedelta(days=step_days)
-        return candidate.isoformat()
+        return candidate.astimezone(timezone.utc).isoformat()
 
     if freq == "monthly":
         target_dom = max(1, min(31, int(day_of_month)))
@@ -95,7 +107,7 @@ def compute_next_run(
                 month=month,
                 day=min(target_dom, next_max_day),
             )
-        return candidate.isoformat()
+        return candidate.astimezone(timezone.utc).isoformat()
 
     raise ValueError(f"Unsupported schedule frequency: '{frequency}'")
 
@@ -834,6 +846,10 @@ class SelfTestScheduler:
                 {"ups_name": ups_name, "test_command": test_command, "report_id": report.id},
             )
 
+        active_set = getattr(self.orchestrator, "active_selftest_ups", None)
+        if isinstance(active_set, set):
+            active_set.add(ups_name)
+
         if wait_for_completion:
             return await self._monitor_selftest(
                 report_id=report.id,
@@ -987,6 +1003,9 @@ class SelfTestScheduler:
 
         updated = await self.get_report(report_id)
         assert updated is not None
+        active_set = getattr(self.orchestrator, "active_selftest_ups", None)
+        if isinstance(active_set, set):
+            active_set.discard(ups_name)
         await self._broadcast_report_update(updated)
         return updated
 
@@ -1025,11 +1044,24 @@ class SelfTestScheduler:
         )
         reports: list[SelfTestReportRecord] = []
         for row in rows:
+            schedule_id = int(row["id"])
             next_dt = _parse_iso(row.get("next_run_at"))
-            if next_dt is not None and next_dt > current:
+            if next_dt is None:
+                init_next = compute_next_run(
+                    row["frequency"],
+                    int(row["day_of_week"]),
+                    int(row["day_of_month"]),
+                    str(row["time_hhmm"]),
+                    after_dt=current,
+                )
+                await self.db.execute(
+                    "UPDATE ups_selftest_schedules SET next_run_at = ?, updated_at = ? WHERE id = ?",
+                    (init_next, current.isoformat(), schedule_id),
+                )
+                continue
+            if next_dt > current:
                 continue
 
-            schedule_id = int(row["id"])
             now_iso = current.isoformat()
             next_run = compute_next_run(
                 row["frequency"],

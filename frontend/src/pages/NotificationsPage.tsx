@@ -228,7 +228,7 @@ export function NotificationsPage() {
             Configure Pushover credentials, emergency retry parameters, and per-event priorities
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleTest}
             disabled={testing}
@@ -292,9 +292,9 @@ export function NotificationsPage() {
       {/* Active Provider Card */}
       {activeProvider === "pushover" ? (
       <div className="rounded-2xl border border-slate-800 bg-surface-900 p-5 space-y-5">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-          <div className="flex items-center gap-2.5">
-            <Bell className="h-5 w-5 text-indigo-400" />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bell className="h-5 w-5 text-indigo-400 shrink-0" />
             <div>
               <h3 className="text-base font-semibold text-white">Pushover Provider</h3>
               <p className="text-xs text-slate-400">
@@ -418,9 +418,9 @@ export function NotificationsPage() {
       </div>
       ) : (
       <div className="rounded-2xl border border-slate-800 bg-surface-900 p-5 space-y-5">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-          <div className="flex items-center gap-2.5">
-            <Bell className="h-5 w-5 text-indigo-400" />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bell className="h-5 w-5 text-indigo-400 shrink-0" />
             <div>
               <h3 className="text-base font-semibold text-white capitalize">
                 {activeProvider} Provider
@@ -561,7 +561,7 @@ export function NotificationsPage() {
                       )
                     )
                   }
-                  className="bg-surface-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 sm:w-56"
+                  className="bg-surface-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 w-full sm:w-56"
                 >
                   {PRIORITIES.map((p) => (
                     <option key={p.value} value={p.value}>
@@ -573,6 +573,25 @@ export function NotificationsPage() {
             );
           })}
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <button
+          onClick={handleTest}
+          disabled={testing}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-sm font-medium text-slate-200 disabled:opacity-50"
+        >
+          <Send className="h-4 w-4 text-sky-400" />
+          {testing ? "Sending..." : "Send Test Notification"}
+        </button>
+        <button
+          onClick={handleSaveAll}
+          disabled={saving}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white disabled:opacity-50"
+        >
+          <CheckCircle2 className="h-4 w-4" />
+          {saving ? "Saving..." : "Save Settings"}
+        </button>
       </div>
     </div>
   );

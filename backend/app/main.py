@@ -18,7 +18,11 @@ from app.api.control import router as control_router
 from app.api.drills import router as drills_router
 from app.api.events import router as events_router
 from app.api.hosts import router as hosts_router
-from app.api.integrations import get_prometheus_metrics, router as integrations_router
+from app.api.integrations import (
+    ensure_integration_api_key_when_auth_enabled,
+    get_prometheus_metrics,
+    router as integrations_router,
+)
 from app.api.ip_checker import router as ip_checker_router
 from app.api.notifications import router as notifications_router
 from app.api.nut import router as nut_router
@@ -122,6 +126,8 @@ async def lifespan(app: FastAPI):
     await auth_service.bootstrap_from_env(
         settings.webnut_admin_user, settings.webnut_admin_password
     )
+    if await auth_service.is_enabled():
+        await ensure_integration_api_key_when_auth_enabled(db, secret_box)
     dispatcher = NotificationDispatcher(db, event_log, secret_box=secret_box)
     version_checker = VersionChecker(
         db,

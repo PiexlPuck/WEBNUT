@@ -165,7 +165,7 @@ export function RepeaterLinkPage({
               </div>
               <p className="text-xs text-slate-400">
                 Streaming to{" "}
-                <span className="font-mono text-slate-200">{linkStatus.main_url}</span>
+                <span className="font-mono text-slate-200 break-all">{linkStatus.main_url}</span>
               </p>
             </div>
 

@@ -430,6 +430,7 @@ async def _collect_database_snapshot(db: Database) -> dict[str, Any]:
         "repeater_nodes",
         "repeater_join_tokens",
         "repeater_link_config",
+        "satellite_revocations",
         "flow_drill_schedules",
         "flow_drill_reports",
         "onboarding_state",
@@ -583,7 +584,10 @@ async def build_support_bundle_zip(
 
             if nut_manager is not None:
                 try:
-                    precheck = nut_manager.run_migration_precheck()
+                    precheck = nut_manager.get_migration_precheck(
+                        migration_mode=not nut_active,
+                        repeater_port=settings.nut_port,
+                    )
                     zf.writestr(
                         "nut_configs/migration_precheck.json",
                         json.dumps(precheck.model_dump(), indent=2),

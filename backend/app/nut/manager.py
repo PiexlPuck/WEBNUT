@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -88,6 +89,7 @@ class NutConfigManager:
         self.supervisor = supervisor
         self.event_log = event_log
         self.nut_active = nut_active
+        self._save_lock = asyncio.Lock()
 
     def _file_path(self, filename: NutConfigFile) -> Path:
         return self.nut_dir / filename
@@ -111,7 +113,7 @@ class NutConfigManager:
         src = self._file_path(filename)
         if not src.exists():
             return None
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
         dest_dir = self.backup_dir / stamp
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / filename
@@ -147,6 +149,15 @@ class NutConfigManager:
         return True, "No reload needed"
 
     async def save_config(
+        self,
+        filename: NutConfigFile,
+        payload: dict[str, Any],
+        apply_reload: bool = True,
+    ) -> tuple[str, bool, str]:
+        async with self._save_lock:
+            return await self._save_config_locked(filename, payload, apply_reload)
+
+    async def _save_config_locked(
         self,
         filename: NutConfigFile,
         payload: dict[str, Any],

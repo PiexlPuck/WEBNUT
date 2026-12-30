@@ -26,6 +26,7 @@ from app.models.schemas import (
     PrometheusConfigResponse,
 )
 from app.nut.client_config import detect_local_lan_ip
+from app.services.auth import SESSION_COOKIE_NAME
 from app.services.integrations import (
     HOMEPAGE_FIELD_CATALOG,
     build_grafana_dashboard_json,
@@ -124,18 +125,52 @@ def _extract_bearer_or_api_key(x_api_key: str | None, authorization: str | None)
     return None
 
 
-def _enforce_api_key(
+async def ensure_integration_api_key_when_auth_enabled(db, secret_box) -> None:
+    """Provision and enable an Integration API key automatically when Web UI Login Protection turns on."""
+    if db is None or secret_box is None:
+        return
+    row = await get_integration_settings_row(db)
+    enc = str(row.get("api_key_enc") or "")
+    existing_key = secret_box.decrypt(enc) if enc else ""
+    if bool(row.get("api_key_enabled")) and existing_key:
+        return
+    new_enc = enc if existing_key else secret_box.encrypt(generate_integration_api_key())
+    await db.execute(
+        "UPDATE integration_settings SET api_key_enabled = 1, api_key_enc = ?, updated_at = ? WHERE id = 1",
+        (new_enc, utc_now_iso()),
+    )
+
+
+async def _enforce_api_key(
     request: Request,
     row: dict,
     x_api_key: str | None,
     authorization: str | None,
 ) -> None:
-    """Raise 401 when integration API key auth is enabled and the request key is missing/invalid."""
-    if not (bool(row.get("api_key_enabled")) and row.get("api_key_enc")):
+    """Raise 401 when integration API key auth (or Web UI auth) is active and credentials are missing/invalid."""
+    auth_service = getattr(request.app.state, "auth_service", None)
+    web_auth_enabled = False
+    if auth_service is not None:
+        session_tok = request.cookies.get(SESSION_COOKIE_NAME)
+        if session_tok and await auth_service.verify_session_token(session_tok) is not None:
+            return
+        web_auth_enabled = await auth_service.is_enabled()
+
+    key_enabled = bool(row.get("api_key_enabled")) and bool(row.get("api_key_enc"))
+    if not key_enabled and not web_auth_enabled:
         return
-    stored_key = request.app.state.secret_box.decrypt(str(row["api_key_enc"]))
-    if not stored_key:
-        return
+
+    secret_box = getattr(request.app.state, "secret_box", None)
+    stored_key = (
+        secret_box.decrypt(str(row["api_key_enc"]))
+        if (secret_box is not None and row.get("api_key_enc"))
+        else ""
+    )
+    if not key_enabled or not stored_key:
+        raise HTTPException(
+            status_code=401,
+            detail="Web UI authentication is enabled; enable and pass an Integration API key (X-API-Key or Bearer token)",
+        )
     provided = _extract_bearer_or_api_key(x_api_key, authorization)
     if not verify_api_key(provided, stored_key):
         raise HTTPException(status_code=401, detail="Invalid or missing WebNUT API key")
@@ -315,7 +350,7 @@ async def get_homepage_summary(
             detail="Homepage widget endpoint is disabled in WebNUT Integrations settings",
         )
 
-    _enforce_api_key(request, row, x_api_key, authorization)
+    await _enforce_api_key(request, row, x_api_key, authorization)
 
     return await _compute_summary(
         request,
@@ -389,7 +424,7 @@ async def _require_homeassistant(
     row = await get_integration_settings_row(request.app.state.db)
     if not bool(row.get("homeassistant_enabled", 1)):
         raise HTTPException(status_code=403, detail=_HA_DISABLED_DETAIL)
-    _enforce_api_key(request, row, x_api_key, authorization)
+    await _enforce_api_key(request, row, x_api_key, authorization)
     return row
 
 
@@ -545,7 +580,7 @@ async def get_prometheus_metrics(
     row = await get_integration_settings_row(request.app.state.db)
     if not bool(row.get("prometheus_enabled", 1)):
         raise HTTPException(status_code=403, detail=_PROM_DISABLED_DETAIL)
-    _enforce_api_key(request, row, x_api_key, authorization)
+    await _enforce_api_key(request, row, x_api_key, authorization)
     state = await _compute_homeassistant_state(request, row)
     return PlainTextResponse(content=build_prometheus_metrics(state), media_type=_PROM_MEDIA_TYPE)
 

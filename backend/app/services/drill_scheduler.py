@@ -23,6 +23,7 @@ from app.models.schemas import (
 from app.notifications.dispatcher import NotificationDispatcher
 from app.services.event_log import EventLogService
 from app.services.selftest_scheduler import _parse_iso, compute_next_run
+from app.services.ssh_deployer import execute_ssh_shutdown
 from app.services.ws_hub import WebSocketHub
 from app.wol.magic_packet import build_magic_packet, normalize_mac
 
@@ -809,9 +810,18 @@ class FlowDrillScheduler:
                         hip, str(h["check_method"]), h.get("check_port"), 2.0
                     )
                     nut_ok = hip.strip() in nut_ips
+                    ssh_user = str(h.get("ssh_username") or "").strip()
+                    ssh_auth = str(h.get("ssh_auth_type") or "password").strip()
+                    key_store = getattr(self.orchestrator, "ssh_key_store", None)
+                    has_key = bool(str(h.get("ssh_private_key_enc") or "").strip()) or bool(
+                        key_store is not None and key_store.get_private_key_pem()
+                    )
                     ssh_ok = bool(
-                        str(h.get("ssh_username") or "").strip()
-                        and str(h.get("ssh_password_enc") or "").strip()
+                        ssh_user
+                        and (
+                            (ssh_auth == "key" and has_key)
+                            or (ssh_auth != "key" and str(h.get("ssh_password_enc") or "").strip())
+                        )
                     )
 
                     mac_ok = True
@@ -959,9 +969,18 @@ class FlowDrillScheduler:
                     hip, str(h["check_method"]), h.get("check_port"), 2.0
                 )
                 nut_ok = hip.strip() in nut_ips
+                ssh_user_chk = str(h.get("ssh_username") or "").strip()
+                ssh_auth_chk = str(h.get("ssh_auth_type") or "password").strip()
+                key_store_chk = getattr(self.orchestrator, "ssh_key_store", None)
+                has_key_chk = bool(str(h.get("ssh_private_key_enc") or "").strip()) or bool(
+                    key_store_chk is not None and key_store_chk.get_private_key_pem()
+                )
                 ssh_ok = bool(
-                    str(h.get("ssh_username") or "").strip()
-                    and str(h.get("ssh_password_enc") or "").strip()
+                    ssh_user_chk
+                    and (
+                        (ssh_auth_chk == "key" and has_key_chk)
+                        or (ssh_auth_chk != "key" and str(h.get("ssh_password_enc") or "").strip())
+                    )
                 )
                 hr = FlowDrillHostResult(
                     host_id=hid,
@@ -989,20 +1008,51 @@ class FlowDrillScheduler:
                         msgs.append("Streamed OB LB FSD")
                     if smode in ("ssh", "both"):
                         ssh_user = str(h.get("ssh_username") or "").strip()
+                        ssh_auth_type = str(h.get("ssh_auth_type") or "password").strip()
                         ssh_pw_enc = str(h.get("ssh_password_enc") or "")
+                        ssh_key_enc = str(h.get("ssh_private_key_enc") or "")
                         ssh_sudo_enc = str(h.get("ssh_sudo_password_enc") or "")
                         sbox = getattr(self.orchestrator, "secret_box", None)
-                        if ssh_user and ssh_pw_enc and sbox is not None:
-                            pw = sbox.decrypt(ssh_pw_enc)
-                            sudo_pw = sbox.decrypt(ssh_sudo_enc)
-                            ok_ssh, detail_ssh = await self.orchestrator.ssh_shutdown_fn(
-                                hip,
-                                int(h.get("ssh_port") or 22),
-                                ssh_user,
-                                pw,
-                                sudo_pw,
-                                str(h.get("ssh_shutdown_cmd") or "sudo -S shutdown -h now"),
-                            )
+                        key_store = getattr(self.orchestrator, "ssh_key_store", None)
+                        pw = sbox.decrypt(ssh_pw_enc) if (ssh_pw_enc and sbox is not None) else ""
+                        sudo_pw = sbox.decrypt(ssh_sudo_enc) if (ssh_sudo_enc and sbox is not None) else ""
+                        key_pem = ""
+                        if ssh_auth_type == "key":
+                            if ssh_key_enc and sbox is not None:
+                                key_pem = sbox.decrypt(ssh_key_enc)
+                            elif key_store is not None:
+                                key_pem = key_store.get_private_key_pem()
+                        can_ssh = bool(
+                            ssh_user
+                            and ((ssh_auth_type == "key" and key_pem) or (ssh_auth_type != "key" and pw))
+                        )
+                        if can_ssh:
+                            shutdown_cmd = str(h.get("ssh_shutdown_cmd") or "sudo -S shutdown -h now")
+                            extra_kwargs: dict[str, Any] = {}
+                            if self.orchestrator.ssh_shutdown_fn is execute_ssh_shutdown:
+                                extra_kwargs["expected_host_key"] = str(h.get("ssh_host_key") or "")
+                            if ssh_auth_type == "key":
+                                ok_ssh, detail_ssh = await self.orchestrator.ssh_shutdown_fn(  # type: ignore[call-arg]
+                                    hip,
+                                    int(h.get("ssh_port") or 22),
+                                    ssh_user,
+                                    pw,
+                                    sudo_pw,
+                                    shutdown_cmd,
+                                    ssh_auth_type="key",
+                                    private_key_pem=key_pem,
+                                    **extra_kwargs,
+                                )
+                            else:
+                                ok_ssh, detail_ssh = await self.orchestrator.ssh_shutdown_fn(
+                                    hip,
+                                    int(h.get("ssh_port") or 22),
+                                    ssh_user,
+                                    pw,
+                                    sudo_pw,
+                                    shutdown_cmd,
+                                    **extra_kwargs,
+                                )
                             if ok_ssh:
                                 triggered = True
                                 msgs.append("SSH shutdown sent")
@@ -1154,7 +1204,12 @@ class FlowDrillScheduler:
                         if self._abort_event.is_set() or self._stop_event.is_set():
                             raise asyncio.CancelledError()
                         try:
-                            self.orchestrator.wol_sender(mac, bcast)
+                            wol_node_raw = h.get("wol_repeater_node_id")
+                            rep_hub = getattr(self.orchestrator, "repeater_hub", None)
+                            if wol_node_raw is not None and rep_hub is not None:
+                                await rep_hub.send_wol_via_repeater(int(wol_node_raw), mac, bcast)
+                            else:
+                                await asyncio.to_thread(self.orchestrator.wol_sender, mac, bcast)
                             hr.wake_triggered = True
                             hr.wake_attempts = attempt
                         except Exception as exc:

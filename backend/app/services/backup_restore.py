@@ -170,8 +170,8 @@ _ENCRYPTED_COLUMNS: dict[tuple[str, str], str] = {
     ("nut_client_accounts", "password_enc"): "raw",
     ("nut_client_configs", "config_payload_enc"): "raw",
     ("notification_providers", "config_json"): "prefixed",
-    ("integration_settings", "api_key_enc"): "prefixed",
-    ("repeater_link_config", "auth_token_enc"): "prefixed",
+    ("integration_settings", "api_key_enc"): "raw",
+    ("repeater_link_config", "auth_token_enc"): "raw",
     ("repeater_nodes", "e2ee_keys_enc"): "prefixed",
     ("satellite_revocations", "revoke_key_enc"): "prefixed",
     ("nut_connection_config", "password"): "prefixed",
@@ -432,12 +432,21 @@ def _open_and_validate_zip(zip_bytes: bytes) -> zipfile.ZipFile:
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail="Uploaded file is not a valid ZIP archive.") from exc
 
+    total_uncompressed = 0
+    max_uncompressed = MAX_BACKUP_ZIP_BYTES * 4
     for info in zf.infolist():
         if _is_unsafe_zip_member(info.filename):
             zf.close()
             raise HTTPException(
                 status_code=400,
                 detail=f"Backup ZIP contains an unsafe path entry: '{info.filename}'",
+            )
+        total_uncompressed += max(0, int(info.file_size))
+        if total_uncompressed > max_uncompressed:
+            zf.close()
+            raise HTTPException(
+                status_code=413,
+                detail="Backup ZIP uncompressed contents exceed maximum allowed size.",
             )
     return zf
 
@@ -838,7 +847,32 @@ async def restore_backup_zip(
                         target_port = int(upsd_cfg.listens[0].port)
                 nut_client.configure(settings.nut_host, target_port)
 
-    # 5. Record audit event
+    # 5. Refresh live in-memory RepeaterHub & Orchestrator caches and broadcast updates
+    repeater_hub = getattr(request.app.state, "repeater_hub", None)
+    orchestrator = getattr(request.app.state, "orchestrator", None)
+    ws_hub = getattr(request.app.state, "ws_hub", None)
+    if repeater_hub is not None and "schedules_and_repeaters" in restored_sections:
+        await repeater_hub.refresh_cache()
+        if ws_hub is not None:
+            nodes = await repeater_hub.list_nodes()
+            await ws_hub.broadcast("repeaters", [n.model_dump() for n in nodes])
+    if orchestrator is not None:
+        if "hosts_and_clients" in restored_sections or "system_and_orchestrator" in restored_sections:
+            try:
+                await orchestrator.sync_repeater_now()
+            except Exception:
+                pass
+        if "schedules_and_repeaters" in restored_sections:
+            try:
+                await orchestrator.refresh_from_repeaters()
+            except Exception:
+                pass
+    if ws_hub is not None and "hosts_and_clients" in restored_sections:
+        from app.database import fetch_public_hosts
+
+        await ws_hub.broadcast("hosts", await fetch_public_hosts(db))
+
+    # 6. Record audit event
     event_log = getattr(request.app.state, "event_log", None)
     if event_log is not None:
         await event_log.record(

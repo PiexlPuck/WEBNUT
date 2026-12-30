@@ -21,6 +21,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Modal } from "../components/Modal";
 import { UpsStatusBadge } from "../components/StatusBadge";
 import type {
@@ -429,8 +430,14 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
         ok: false,
         msg: err instanceof ApiError ? err.message : "Failed to delete schedule",
       });
+    } finally {
+      setDeleteSchedTarget(null);
     }
   };
+
+  const [deleteSchedTarget, setDeleteSchedTarget] = useState<SelfTestScheduleRecord | null>(null);
+  const [deleteReportId, setDeleteReportId] = useState<number | null>(null);
+  const [confirmClearReportsOpen, setConfirmClearReportsOpen] = useState(false);
 
   const handleRunScheduleNow = async (id: number) => {
     setFeedback(null);
@@ -458,6 +465,8 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
         ok: false,
         msg: err instanceof ApiError ? err.message : "Failed to delete report",
       });
+    } finally {
+      setDeleteReportId(null);
     }
   };
 
@@ -472,6 +481,8 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
         ok: false,
         msg: err instanceof ApiError ? err.message : "Failed to clear reports",
       });
+    } finally {
+      setConfirmClearReportsOpen(false);
     }
   };
 
@@ -588,12 +599,12 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <select
             value={selectedUps}
             onChange={(e) => setSelectedUps(e.target.value)}
             disabled={upsNames.length === 0}
-            className="bg-surface-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+            className="flex-1 sm:flex-none min-w-0 max-w-full bg-surface-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
           >
             {upsNames.length === 0 ? (
               <option value="">No UPS Connected</option>
@@ -622,6 +633,22 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
           </button>
         </div>
       </div>
+
+      {upsNames.length === 0 && (
+        <div className="rounded-xl border border-slate-800 bg-surface-900 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-300">
+          <div>
+            <span className="font-semibold text-white">No UPS connected yet.</span> Connect a USB,
+            Serial, SNMP, External NUT, or ESP32-S3 Satellite UPS first to run commands and
+            battery self-tests.
+          </div>
+          <a
+            href="#ups_setup"
+            className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shrink-0"
+          >
+            Go to UPS Setup
+          </a>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {feedback && (
@@ -1052,7 +1079,7 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => void handleDeleteSchedule(s.id)}
+                          onClick={() => setDeleteSchedTarget(s)}
                           title="Delete"
                           className="p-1.5 rounded-lg bg-surface-800 hover:bg-rose-500/20 border border-slate-700 text-rose-400"
                         >
@@ -1103,7 +1130,7 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
               Export CSV
             </button>
             <button
-              onClick={() => void handleClearReports()}
+              onClick={() => setConfirmClearReportsOpen(true)}
               disabled={reportsData.reports.length === 0}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs text-rose-300 disabled:opacity-50"
             >
@@ -1199,7 +1226,7 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
                     </td>
                     <td className="py-3 text-right">
                       <button
-                        onClick={() => void handleDeleteReport(r.id)}
+                        onClick={() => setDeleteReportId(r.id)}
                         title="Delete report"
                         className="p-1.5 rounded-lg bg-surface-800 hover:bg-rose-500/20 border border-slate-700 text-rose-400"
                       >
@@ -1442,6 +1469,45 @@ export function UpsControlPage({ telemetry, onRefresh }: UpsControlPageProps) {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={deleteSchedTarget !== null}
+        title="Delete Self-Test Schedule"
+        message={
+          deleteSchedTarget
+            ? `Delete scheduled battery self-test '${deleteSchedTarget.test_command}' on '${deleteSchedTarget.ups_name}'?`
+            : ""
+        }
+        confirmLabel="Delete Schedule"
+        onConfirm={() => {
+          if (deleteSchedTarget) void handleDeleteSchedule(deleteSchedTarget.id);
+        }}
+        onCancel={() => setDeleteSchedTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={deleteReportId !== null}
+        title="Delete Self-Test Report"
+        message={deleteReportId !== null ? `Delete self-test report #${deleteReportId}?` : ""}
+        confirmLabel="Delete Report"
+        onConfirm={() => {
+          if (deleteReportId !== null) void handleDeleteReport(deleteReportId);
+        }}
+        onCancel={() => setDeleteReportId(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmClearReportsOpen}
+        title="Clear Self-Test Reports"
+        message={
+          reportUpsFilter === "all"
+            ? "Delete all recorded self-test reports across all UPS units?"
+            : `Delete all recorded self-test reports for '${reportUpsFilter}'?`
+        }
+        confirmLabel="Clear Reports"
+        onConfirm={() => void handleClearReports()}
+        onCancel={() => setConfirmClearReportsOpen(false)}
+      />
     </div>
   );
 }

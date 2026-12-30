@@ -434,7 +434,7 @@ export function StartupWizard({
   // Floating minimized guide bar while configuring an actual page
   if (minimized) {
     return (
-      <div className="fixed bottom-4 right-4 z-50 max-w-md rounded-2xl border border-indigo-500/40 bg-surface-900/95 backdrop-blur shadow-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="fixed bottom-3 left-3 right-3 sm:bottom-4 sm:left-auto sm:right-4 z-40 sm:max-w-md rounded-2xl border border-indigo-500/40 bg-surface-900/95 backdrop-blur shadow-2xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <Compass className="h-4 w-4 text-indigo-400 shrink-0" />
           <div className="text-xs min-w-0">
@@ -837,7 +837,7 @@ export function StartupWizard({
         )}
 
         {currentStep.id === "global_settings" && (
-          <div className="rounded-xl border border-slate-800 bg-surface-950/70 p-4 space-y-4 text-xs max-h-[60vh] overflow-y-auto">
+          <div className="rounded-xl border border-slate-800 bg-surface-950/70 p-4 space-y-4 text-xs">
             {orchFeedback && (
               <div
                 className={`rounded-lg border px-3 py-2 flex items-center gap-2 ${
@@ -1041,7 +1041,7 @@ export function StartupWizard({
                 Advanced Polling &amp; WebNUT NUT Server
               </button>
               {showAdvancedOrch && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1">
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
                       UPS Poll (sec)

@@ -25,6 +25,7 @@ from app.models.schemas import (
     SystemInfoResponse,
 )
 from app.services.backup_restore import (
+    MAX_BACKUP_ZIP_BYTES,
     build_backup_zip,
     get_backup_options,
     inspect_backup_zip,
@@ -351,9 +352,29 @@ async def create_backup(payload: BackupCreateRequest, request: Request) -> Respo
     )
 
 
+async def _read_bounded_zip_body(request: Request) -> bytes:
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > MAX_BACKUP_ZIP_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Backup ZIP exceeds maximum allowed size ({MAX_BACKUP_ZIP_BYTES // (1024 * 1024)} MB).",
+        )
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_BACKUP_ZIP_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Backup ZIP exceeds maximum allowed size ({MAX_BACKUP_ZIP_BYTES // (1024 * 1024)} MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/backup/inspect", response_model=BackupInspectResponse)
 async def inspect_backup(request: Request) -> BackupInspectResponse:
-    zip_bytes = await request.body()
+    zip_bytes = await _read_bounded_zip_body(request)
     return inspect_backup_zip(zip_bytes)
 
 
@@ -363,7 +384,7 @@ async def restore_backup(
     sections: str = "",
     reload_nut: bool = True,
 ) -> BackupRestoreResponse:
-    zip_bytes = await request.body()
+    zip_bytes = await _read_bounded_zip_body(request)
     selected: list[BackupSectionId] | None = None
     if sections.strip():
         selected = [s.strip() for s in sections.split(",") if s.strip()]  # type: ignore[misc]

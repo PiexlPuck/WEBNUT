@@ -253,7 +253,7 @@ void SatelliteClient::loop(const webnut_ups::UpsTelemetrySample& ups) {
 
     if (!ws_connected_ || !session_ready_) return;
     uint32_t now = millis();
-    if (now - last_telemetry_ms_ >= telemetry_ms_) {
+    if (ups.valid && (now - last_telemetry_ms_ >= telemetry_ms_)) {
         last_telemetry_ms_ = now;
         sendTelemetry(ups);
     }

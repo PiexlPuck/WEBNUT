@@ -46,6 +46,61 @@ def _slugify_virtual_ups(name: str, fallback_id: int | None = None) -> str:
     return f"host_{fallback_id or 1}"
 
 
+async def _ensure_non_colliding_virtual_ups(
+    request: Request,
+    db,
+    candidate: str,
+    exclude_host_id: int | None,
+    explicit: bool,
+) -> str:
+    """Prevent virtual_ups_name from hijacking a physical UPS stream or another host's stream."""
+    physical_names: set[str] = set()
+    nut_mgr = getattr(request.app.state, "nut_manager", None)
+    if nut_mgr is not None:
+        try:
+            ups_parsed, _ = nut_mgr.read_config("ups.conf", mask_secrets=True)
+            for u in ups_parsed.get("ups_list", []):
+                if u.get("name"):
+                    physical_names.add(str(u["name"]).strip().lower())
+        except Exception:
+            pass
+    orch = getattr(request.app.state, "orchestrator", None)
+    if orch is not None:
+        for u in (orch.latest_telemetry or {}).get("ups_list", []):
+            if u.get("name"):
+                physical_names.add(str(u["name"]).strip().lower())
+
+    host_rows = await db.fetch_all("SELECT id, virtual_ups_name FROM hosts")
+    used_virtual: set[str] = set()
+    for hr in host_rows:
+        if exclude_host_id is not None and int(hr["id"]) == int(exclude_host_id):
+            continue
+        vn = str(hr.get("virtual_ups_name") or "").strip().lower()
+        if vn:
+            used_virtual.add(vn)
+
+    low = candidate.strip().lower()
+    if low not in physical_names and low not in used_virtual:
+        return candidate
+
+    if explicit:
+        reason = "physical UPS stream" if low in physical_names else "another managed host"
+        raise HTTPException(
+            status_code=409,
+            detail=f"Client UPS Name '{candidate}' conflicts with {reason}. Choose a distinct stream name.",
+        )
+
+    base = f"{candidate[:42]}_host" if low in physical_names else candidate[:42]
+    if base.lower() not in physical_names and base.lower() not in used_virtual:
+        return base
+    idx = 2
+    while True:
+        cand = f"{base}_{idx}"
+        if cand.lower() not in physical_names and cand.lower() not in used_virtual:
+            return cand
+        idx += 1
+
+
 def _row_to_host(row: dict) -> HostRecord:
     pw_enc = str(row.get("ssh_password_enc") or "")
     sudo_enc = str(row.get("ssh_sudo_password_enc") or "")
@@ -145,10 +200,12 @@ async def create_host(payload: HostCreate, request: Request) -> HostRecord:
         if payload.ssh_private_key and payload.ssh_private_key != SECRET_MASK
         else ""
     )
+    v_ups_explicit = bool(payload.virtual_ups_name.strip())
     v_ups = payload.virtual_ups_name.strip() or _slugify_virtual_ups(payload.name)
 
     now = utc_now_iso()
     db = request.app.state.db
+    v_ups = await _ensure_non_colliding_virtual_ups(request, db, v_ups, None, v_ups_explicit)
     host_id = await db.execute(
         """
         INSERT INTO hosts (
@@ -270,7 +327,9 @@ async def update_host(host_id: int, payload: HostUpdate, request: Request) -> Ho
             else (secret_box.encrypt(payload.ssh_private_key) if payload.ssh_private_key else "")
         )
         host_key = "" if payload.reset_ssh_host_key else str(existing.get("ssh_host_key") or "")
+    v_ups_explicit = bool(payload.virtual_ups_name.strip())
     v_ups = payload.virtual_ups_name.strip() or _slugify_virtual_ups(payload.name, host_id)
+    v_ups = await _ensure_non_colliding_virtual_ups(request, db, v_ups, host_id, v_ups_explicit)
 
     now = utc_now_iso()
     await db.execute(
@@ -577,6 +636,7 @@ async def deploy_host_nut_client(
     nut_username = payload.nut_username.strip()
     raw_nut_pw = payload.nut_password.strip()
     nut_password = ""
+    found_existing_pw = False
     if raw_nut_pw and raw_nut_pw != SECRET_MASK:
         nut_password = raw_nut_pw
     else:
@@ -586,8 +646,36 @@ async def deploy_host_nut_client(
         )
         if acct_row and acct_row.get("password_enc"):
             nut_password = secret_box.decrypt(str(acct_row["password_enc"]))
+            found_existing_pw = bool(nut_password)
+        if not nut_password:
+            nut_mgr = getattr(request.app.state, "nut_manager", None)
+            if nut_mgr is not None:
+                try:
+                    users_parsed, _ = nut_mgr.read_config("upsd.users", mask_secrets=False)
+                    for entry in users_parsed.get("users", []):
+                        if str(entry.get("username") or "").strip() == nut_username:
+                            pw_cand = str(entry.get("password") or "")
+                            if pw_cand:
+                                nut_password = pw_cand
+                                found_existing_pw = True
+                                break
+                except Exception:
+                    pass
     if not nut_password:
         nut_password = secrets.token_urlsafe(16)
+
+    if nut_username and nut_password and not found_existing_pw:
+        now_acct = utc_now_iso()
+        await db.execute(
+            """
+            INSERT INTO nut_client_accounts (username, password_enc, role, notes, created_at, updated_at)
+            VALUES (?, ?, 'secondary', 'Auto-saved during One-Button SSH deploy', ?, ?)
+            ON CONFLICT(username) DO UPDATE SET
+                password_enc = excluded.password_enc,
+                updated_at = excluded.updated_at
+            """,
+            (nut_username, secret_box.encrypt(nut_password), now_acct, now_acct),
+        )
 
     expected_host_key = "" if payload.reset_ssh_host_key else str(host.get("ssh_host_key") or "")
     result = await deploy_nut_client_ssh(

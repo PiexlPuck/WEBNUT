@@ -102,6 +102,7 @@ class EventLogService:
         return EventLogPage(items=items, total=total, limit=limit, offset=offset)
 
     async def clear(self) -> int:
-        cur = await self.db.conn.execute("DELETE FROM event_logs")
-        await self.db.conn.commit()
-        return cur.rowcount or 0
+        async with self.db.lock:
+            cur = await self.db.conn.execute("DELETE FROM event_logs")
+            await self.db.conn.commit()
+            return cur.rowcount or 0

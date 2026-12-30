@@ -396,15 +396,30 @@ def parse_upsmon_conf(content: str, mask_secrets: bool = False) -> UpsmonConfMod
         elif kw == "NOTIFYCMD" and len(parts) >= 2:
             model.notifycmd = parts[1]
         elif kw == "POLLFREQ" and len(parts) >= 2:
-            model.pollfreq = int(parts[1])
+            try:
+                model.pollfreq = int(parts[1])
+            except ValueError:
+                model.extra_lines.append(line)
         elif kw == "POLLFREQALERT" and len(parts) >= 2:
-            model.pollfreqalert = int(parts[1])
+            try:
+                model.pollfreqalert = int(parts[1])
+            except ValueError:
+                model.extra_lines.append(line)
         elif kw == "HOSTSYNC" and len(parts) >= 2:
-            model.hostsync = int(parts[1])
+            try:
+                model.hostsync = int(parts[1])
+            except ValueError:
+                model.extra_lines.append(line)
         elif kw == "DEADTIME" and len(parts) >= 2:
-            model.deadtime = int(parts[1])
+            try:
+                model.deadtime = int(parts[1])
+            except ValueError:
+                model.extra_lines.append(line)
         elif kw == "FINALDELAY" and len(parts) >= 2:
-            model.finaldelay = int(parts[1])
+            try:
+                model.finaldelay = int(parts[1])
+            except ValueError:
+                model.extra_lines.append(line)
         elif kw == "POWERDOWNFLAG" and len(parts) >= 2:
             model.powerdownflag = parts[1]
         elif kw == "MONITOR" and len(parts) >= 6:
@@ -416,10 +431,14 @@ def parse_upsmon_conf(content: str, mask_secrets: bool = False) -> UpsmonConfMod
             if role not in ("primary", "secondary"):
                 role = "primary"
             pw = SECRET_MASK if (mask_secrets and parts[4]) else parts[4]
+            try:
+                pval = int(parts[2])
+            except ValueError:
+                pval = 1
             model.monitors.append(
                 UpsmonMonitorEntry(
                     ups_spec=parts[1],
-                    power_value=int(parts[2]),
+                    power_value=pval,
                     username=parts[3],
                     password=pw,
                     role=role,  # type: ignore[arg-type]

@@ -4,7 +4,7 @@
 
 namespace webnut_cfg {
 
-constexpr const char* FW_VERSION = "1.0.0";
+constexpr const char* FW_VERSION = "1.1.0";
 constexpr uint8_t PROTOCOL_VERSION = 1;
 
 // Must match backend/app/services/satellite_crypto.py byte-for-byte
@@ -36,6 +36,12 @@ constexpr uint32_t RECONNECT_BASE_MS    = 3000;
 constexpr uint32_t RECONNECT_MAX_MS     = 30000;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 15000;
 constexpr uint32_t PORTAL_SHUTDOWN_DELAY_MS = 1500;
+
+// Hold BOOT button (GPIO0) for 10 seconds to perform local emergency Wi-Fi/NVS recovery
+#ifndef FACTORY_RESET_BTN_PIN
+#define FACTORY_RESET_BTN_PIN 0
+#endif
+constexpr uint32_t FACTORY_RESET_HOLD_MS = 10000;
 
 // Hardware pins (adjust for your ESP32-S3 board)
 #ifndef STATUS_LED_PIN

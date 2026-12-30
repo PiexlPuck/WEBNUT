@@ -255,7 +255,7 @@ export function ConnectHostModal({
                 onChange={(e) => {
                   if (e.target.value) void handleUseSavedAccount(e.target.value);
                 }}
-                className="rounded-lg bg-surface-900 border border-indigo-500/40 px-2.5 py-1 text-xs text-indigo-200"
+                className="w-full sm:w-auto max-w-full rounded-lg bg-surface-900 border border-indigo-500/40 px-2.5 py-1 text-xs text-indigo-200"
               >
                 <option value="">Use Saved Monitor Account...</option>
                 {overview?.saved_accounts.map((acc) => (
@@ -270,7 +270,7 @@ export function ConnectHostModal({
         </div>
 
         {/* Mode Switcher */}
-        <div className="grid grid-cols-2 gap-2 rounded-xl bg-surface-950 p-1 border border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl bg-surface-950 p-1 border border-slate-800">
           <button
             type="button"
             onClick={() => setModeTab("ssh")}
@@ -280,7 +280,7 @@ export function ConnectHostModal({
                 : "text-slate-400 hover:text-white"
             }`}
           >
-            <Upload className="h-3.5 w-3.5" />
+            <Upload className="h-3.5 w-3.5 shrink-0" />
             Automatic SSH Deploy (Linux / Proxmox)
           </button>
           <button
@@ -292,7 +292,7 @@ export function ConnectHostModal({
                 : "text-slate-400 hover:text-white"
             }`}
           >
-            <Terminal className="h-3.5 w-3.5" />
+            <Terminal className="h-3.5 w-3.5 shrink-0" />
             Manual Script / NAS &amp; Windows Config
           </button>
         </div>
@@ -645,15 +645,15 @@ export function ConnectHostModal({
                     {generated.gui_fields.map((gf) => (
                       <div
                         key={gf.label}
-                        className="px-3 py-2 flex items-center justify-between text-xs"
+                        className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                       >
                         <span className="text-slate-400">{gf.label}</span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-white">{gf.value}</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono text-white break-all">{gf.value}</span>
                           <button
                             type="button"
                             onClick={() => void copyText(`gf-${gf.label}`, gf.value)}
-                            className="p-1 rounded bg-surface-800 text-slate-300"
+                            className="p-1 rounded bg-surface-800 text-slate-300 shrink-0"
                           >
                             {copiedKey === `gf-${gf.label}` ? (
                               <Check className="h-3 w-3 text-emerald-400" />
@@ -684,7 +684,7 @@ export function ConnectHostModal({
                         Copy
                       </button>
                     </div>
-                    <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap">
+                    <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap break-words overflow-x-auto">
                       {f.content}
                     </pre>
                   </div>

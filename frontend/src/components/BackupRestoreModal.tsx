@@ -324,7 +324,7 @@ export function BackupRestoreModal({
                 : "text-slate-400 hover:text-slate-200 hover:bg-surface-900"
             }`}
           >
-            <HardDriveDownload className="h-4 w-4" />
+            <HardDriveDownload className="h-4 w-4 shrink-0" />
             Create Backup (.zip)
           </button>
           <button
@@ -336,7 +336,7 @@ export function BackupRestoreModal({
                 : "text-slate-400 hover:text-slate-200 hover:bg-surface-900"
             }`}
           >
-            <ArchiveRestore className="h-4 w-4" />
+            <ArchiveRestore className="h-4 w-4 shrink-0" />
             Restore Backup
           </button>
         </div>
@@ -508,8 +508,8 @@ export function BackupRestoreModal({
             {downloadedFile && (
               <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                <span>
-                  Downloaded <code className="font-mono">{downloadedFile}</code>
+                <span className="min-w-0">
+                  Downloaded <code className="font-mono break-all">{downloadedFile}</code>
                 </span>
               </div>
             )}
@@ -561,7 +561,7 @@ export function BackupRestoreModal({
                 onChange={onFileInputChange}
               />
               <Upload className="h-6 w-6 text-indigo-400 mx-auto mb-2" />
-              <div className="text-xs font-semibold text-slate-200">
+              <div className="text-xs font-semibold text-slate-200 break-all">
                 {uploadFile ? uploadFile.name : "Drop a WebNUT backup .zip here, or click to browse"}
               </div>
               <div className="text-[11px] text-slate-400 mt-1">
@@ -728,14 +728,20 @@ export function BackupRestoreModal({
                     Backup Restored Successfully
                   </div>
                   <div className="text-xs text-emerald-100/90 space-y-1">
-                    {restoreResult.restored_sections.map((sid) => (
-                      <div key={sid} className="flex items-center justify-between">
-                        <span>{sid}</span>
-                        <span className="font-mono text-emerald-300">
-                          {restoreResult.restored_counts[sid] ?? 0} item(s)
-                        </span>
-                      </div>
-                    ))}
+                    {restoreResult.restored_sections.map((sid) => {
+                      const humanLabel =
+                        sectionsMeta.find((s) => s.id === sid)?.label ??
+                        inspectData?.sections.find((s) => s.id === sid)?.label ??
+                        sid;
+                      return (
+                        <div key={sid} className="flex items-center justify-between gap-2">
+                          <span>{humanLabel}</span>
+                          <span className="font-mono text-emerald-300 shrink-0">
+                            {restoreResult.restored_counts[sid] ?? 0} item(s)
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                   {restoreResult.nut_reload_detail && (
                     <div className="text-[11px] text-slate-300 pt-1 border-t border-emerald-500/20">

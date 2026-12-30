@@ -9,7 +9,7 @@ import {
   Server,
   Zap,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { RecoveryBanner } from "../components/RecoveryBanner";
 import { SeverityBadge, UpsStatusBadge, WakeStateBadge } from "../components/StatusBadge";
 import type { EventLogEntry, HostRecord, OrchestratorState, TelemetrySnapshot } from "../types";
@@ -44,13 +44,24 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const [selectedUpsIdx, setSelectedUpsIdx] = useState(0);
   const [wakingId, setWakingId] = useState<number | null>(null);
+  const [wakeFeedback, setWakeFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const ups = telemetry.ups_list[selectedUpsIdx] ?? telemetry.ups_list[0];
 
-  const handleWakeNow = async (hostId: number) => {
+  const handleWakeNow = async (hostId: number, hostName?: string) => {
     setWakingId(hostId);
+    setWakeFeedback(null);
     try {
       await api.wakeHost(hostId, true);
+      setWakeFeedback({
+        ok: true,
+        msg: `Dispatched Wake-on-LAN packet for ${hostName || `host #${hostId}`}.`,
+      });
+    } catch (err) {
+      setWakeFeedback({
+        ok: false,
+        msg: err instanceof ApiError ? err.message : "Failed to dispatch Wake-on-LAN packet",
+      });
     } finally {
       setWakingId(null);
     }
@@ -206,10 +217,22 @@ export function DashboardPage({
       )}
 
       {/* Host Recovery Matrix */}
+      {wakeFeedback && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs ${
+            wakeFeedback.ok
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+              : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+          }`}
+        >
+          {wakeFeedback.msg}
+        </div>
+      )}
+
       <div className="rounded-2xl border border-slate-800 bg-surface-900 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Server className="h-4 w-4 text-indigo-400" />
+        <div className="px-4 sm:px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Server className="h-4 w-4 text-indigo-400 shrink-0" />
             <h3 className="text-base font-semibold text-white">Host Recovery Matrix</h3>
             {orchestrator.snapshot_frozen && (
               <span className="text-[11px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
@@ -218,6 +241,7 @@ export function DashboardPage({
             )}
           </div>
           <button
+            type="button"
             onClick={onNavigateHosts}
             className="text-xs text-indigo-400 hover:text-indigo-300 font-medium"
           >
@@ -288,12 +312,13 @@ export function DashboardPage({
                     </td>
                     <td className="px-4 py-3 text-right">
                       <button
-                        onClick={() => handleWakeNow(host.id)}
+                        type="button"
+                        onClick={() => void handleWakeNow(host.id, host.name)}
                         disabled={wakingId === host.id}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs font-medium disabled:opacity-50"
                       >
-                        <Play className="h-3 w-3" />
-                        Wake Now
+                        <Play className="h-3 w-3 shrink-0" />
+                        {wakingId === host.id ? "Waking..." : "Wake Now"}
                       </button>
                     </td>
                   </tr>
@@ -312,17 +337,20 @@ export function DashboardPage({
         </div>
         <div className="divide-y divide-slate-800/70">
           {recentEvents.slice(0, 8).map((ev) => (
-            <div key={ev.id} className="px-5 py-3 flex items-start justify-between gap-4 text-xs">
+            <div
+              key={ev.id}
+              className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-1 sm:gap-4 text-xs"
+            >
               <div className="flex items-start gap-2.5 min-w-0">
                 <SeverityBadge severity={ev.severity} />
                 <div className="min-w-0">
-                  <p className="text-slate-200 truncate">{ev.message}</p>
-                  <p className="text-slate-500 font-mono mt-0.5">
+                  <p className="text-slate-200 break-words">{ev.message}</p>
+                  <p className="text-slate-500 font-mono mt-0.5 break-all">
                     {ev.category} • {ev.event_type}
                   </p>
                 </div>
               </div>
-              <span className="text-slate-500 font-mono shrink-0">
+              <span className="text-slate-500 font-mono shrink-0 text-[11px] sm:text-xs">
                 {new Date(ev.timestamp).toLocaleTimeString()}
               </span>
             </div>

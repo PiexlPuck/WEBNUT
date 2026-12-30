@@ -3,6 +3,20 @@
 @tailwind utilities;
 
 @layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  /* Prevent iOS Safari auto-zoom when focusing form controls (< 16px triggers forced zoom) */
+  @media (max-width: 639px) {
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;

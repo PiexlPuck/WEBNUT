@@ -148,6 +148,12 @@ async def update_auth_config(
     enabled = bool(row.get("enabled")) and bool(row.get("password_hash"))
     username = str(row.get("username") or "admin")
     if enabled:
+        from app.api.integrations import ensure_integration_api_key_when_auth_enabled
+
+        await ensure_integration_api_key_when_auth_enabled(
+            getattr(request.app.state, "db", None),
+            getattr(request.app.state, "secret_box", None),
+        )
         # Refresh session cookie so enabling/rotating auth doesn't lock out the current admin session
         token = await auth.create_session_token(username)
         response.set_cookie(

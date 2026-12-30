@@ -20,6 +20,7 @@ import { api, ApiError } from "../api/client";
 import { copyToClipboard } from "../utils/clipboard";
 import { safeHttpUrl } from "../utils/url";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Esp32FlasherModal } from "../components/Esp32FlasherModal";
 import { Modal } from "../components/Modal";
 import type {
   RepeaterJoinTokenCreateResponse,
@@ -69,6 +70,9 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
   const [editNode, setEditNode] = useState<RepeaterNodeView | null>(null);
   const [editForm, setEditForm] = useState({ name: "", ui_url: "" });
   const [savingNode, setSavingNode] = useState(false);
+
+  // ESP32-S3 Guide & Flasher Modal
+  const [espFlasherOpen, setEspFlasherOpen] = useState(false);
 
   // Confirm Dialogs
   const [deleteNodeTarget, setDeleteNodeTarget] = useState<RepeaterNodeView | null>(null);
@@ -223,19 +227,27 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
             Pair remote Docker WebNUT nodes (<code className="text-slate-300">WEBNUT_ROLE=repeater</code>) or ESP32-S3 E2EE telemetry satellites to monitor distant UPSes or relay Wake-on-LAN across VLANs
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => void Promise.all([onRefresh(), loadTokens()])}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 border border-slate-700 text-sm text-slate-200"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingTokens ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-4 w-4 shrink-0 ${loadingTokens ? "animate-spin" : ""}`} />
             Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => setEspFlasherOpen(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-sm font-medium text-cyan-200"
+          >
+            <Cpu className="h-4 w-4 shrink-0" />
+            ESP32-S3 Guide &amp; Flasher
           </button>
           <button
             onClick={handleOpenAddModal}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4 shrink-0" />
             Add Repeater Node
           </button>
         </div>
@@ -537,7 +549,7 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
                 className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
                   Expires After (hours)
@@ -636,29 +648,29 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
               </div>
             </div>
 
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-surface-950 border border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 p-1 rounded-lg bg-surface-950 border border-slate-800">
               <button
                 type="button"
                 onClick={() => setPairGuideTab("docker")}
-                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                   pairGuideTab === "docker"
                     ? "bg-indigo-600 text-white"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <Server className="h-3.5 w-3.5" />
+                <Server className="h-3.5 w-3.5 shrink-0" />
                 Docker Repeater
               </button>
               <button
                 type="button"
                 onClick={() => setPairGuideTab("esp32")}
-                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                   pairGuideTab === "esp32"
                     ? "bg-cyan-600 text-white"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <Cpu className="h-3.5 w-3.5" />
+                <Cpu className="h-3.5 w-3.5 shrink-0" />
                 ESP32-S3 Satellite (E2EE)
               </button>
             </div>
@@ -688,9 +700,22 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
               </div>
             ) : (
               <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-4 space-y-2.5 text-xs text-slate-300">
-                <div className="flex items-center gap-2 font-semibold text-cyan-300">
-                  <Lock className="h-3.5 w-3.5" />
-                  ESP32-S3 Secure Telemetry Satellite Pairing
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-cyan-300">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    ESP32-S3 Secure Telemetry Satellite Pairing
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddModalOpen(false);
+                      setEspFlasherOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[11px] font-medium text-cyan-200"
+                  >
+                    <Cpu className="h-3 w-3 shrink-0" />
+                    Need to flash ESP32-S3 first?
+                  </button>
                 </div>
                 <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
                   <li>Power on your flashed ESP32-S3 and open its local setup webpage (via LAN IP or the <code>WebNUT-Setup-XXXX</code> Wi-Fi hotspot).</li>
@@ -798,6 +823,11 @@ export function RepeatersPage({ nodes, telemetry, onRefresh }: RepeatersPageProp
         busy={revokingToken}
         onConfirm={confirmRevokeToken}
         onCancel={() => setRevokeTokenTarget(null)}
+      />
+      <Esp32FlasherModal
+        open={espFlasherOpen}
+        onClose={() => setEspFlasherOpen(false)}
+        onTokenCreated={loadTokens}
       />
     </div>
   );

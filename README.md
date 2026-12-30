@@ -6,13 +6,14 @@
 
 **A self-hosted, Docker-first UPS manager, Smart NUT Repeater, outage orchestrator, and Wake-on-LAN recovery suite.**
 
-[![Version](https://img.shields.io/badge/version-v3.5.0-6366f1?style=for-the-badge)](VERSION)
+[![Version](https://img.shields.io/badge/version-v3.6.0-6366f1?style=for-the-badge)](VERSION)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-Compose%20v2-2496ED?style=for-the-badge&logo=docker&logoColor=white)](docker-compose.yml)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/app/main.py)
 [![React](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/package.json)
 [![HACS](https://img.shields.io/badge/Home%20Assistant-HACS-41BDF5?style=for-the-badge&logo=homeassistant&logoColor=white)](hacs.json)
 
-[Quickstart](#-quickstart) • [Staged NUT Migration](#-migrating-from-native-nut) • [Features](#-key-features) • [Architecture](#-architecture) • [Configuration](#-environment--volumes) • [Troubleshooting](#-troubleshooting--prerequisites)
+[Quickstart](#-quickstart) • [Staged NUT Migration](#-migrating-from-native-nut) • [ESP32-S3 Satellite](#-esp32-s3-telemetry-satellite--web-flasher) • [Home Assistant](#home-assistant-integration) • [Architecture](#-architecture) • [Troubleshooting](#-troubleshooting--prerequisites)
 
 </div>
 
@@ -112,6 +113,26 @@ docker compose -f docker-compose.repeater.yml up -d --build
 
 ---
 
+## 📡 ESP32-S3 Telemetry Satellite & Web Flasher
+
+Monitor a remote USB HID or RS-232 Serial UPS (or relay Wake-on-LAN magic packets on another VLAN) using a \$5–\$8 **ESP32-S3** board — no Raspberry Pi or remote NUT daemon required:
+
+- **In-App Flasher & Hardware Guide:** Open **UPS Setup & Control → Remote Nodes → ESP32-S3 Flasher & Guide** inside WebNUT to view interactive USB-OTG / MAX3232 wiring checklists, flash directly over Web Serial (`esptool-js`), download the bundled PlatformIO source ZIP offline, and generate a 1-time join token.
+- **Hosted HTTPS Web Flasher:** Flash from Chrome or Edge in one click at **`https://piexlpuck.github.io/WEBNUT/`** (also works when accessing WebNUT over plain LAN HTTP).
+- **Security Architecture:** Ephemeral **P-256 ECDH** + **HMAC-SHA256** join-token proof + **HKDF-SHA256** + **AES-256-GCM** encrypted telemetry frames with anti-replay sequence counters and server-controlled unpairing (plus a 10-second physical `BOOT` button factory reset fallback). Full protocol spec in [`docs/ESP32_S3_SATELLITE.md`](docs/ESP32_S3_SATELLITE.md).
+
+---
+
+<a id="home-assistant-integration"></a>
+## 🏠 Home Assistant Integration
+
+WebNUT ships a native Home Assistant custom integration ([`custom_components/webnut`](custom_components/webnut)) compatible with HACS / Marketplace (`hacs.json`):
+
+1. **HACS / Marketplace:** Add `https://github.com/PiexlPuck/WEBNUT` as a Custom Integration repository, install **WebNUT**, and restart Home Assistant (or download `webnut-homeassistant.zip` directly from **Integrations → Home Assistant** inside the WebNUT UI).
+2. **Add Integration:** In Home Assistant, go to **Settings → Devices & Services → Add Integration → WebNUT** and enter your WebNUT host, port (`8765`), and Integration API key (auto-required whenever Web UI Login Protection is enabled).
+
+---
+
 ## 🏗 Architecture
 
 ```mermaid
@@ -200,13 +221,12 @@ flowchart LR
 # Backend unit & API tests
 cd backend
 python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt   # Linux/macOS: .venv/bin/pip
-.venv/Scripts/python -m pytest -v              # Linux/macOS: .venv/bin/pytest -v
+.venv/Scripts/pip install -r requirements.txt -r requirements-dev.txt   # Linux/macOS: .venv/bin/pip
+.venv/Scripts/python -m pytest -v tests                                 # Linux/macOS: .venv/bin/pytest -v tests
 
 # Frontend typecheck & production build
 cd frontend
-npm install
-npx tsc --noEmit
+npm ci
 npm run build
 ```
 

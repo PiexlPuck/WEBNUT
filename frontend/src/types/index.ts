@@ -928,6 +928,16 @@ export interface RepeaterJoinTokenCreateResponse {
   docker_compose_yaml: string;
 }
 
+export interface SatelliteFirmwareInfo {
+  firmware_version: string;
+  webnut_version: string;
+  source_available: boolean;
+  source_zip_path: string;
+  hosted_web_flasher_url: string;
+  factory_bin_url: string;
+  sim_factory_bin_url: string;
+}
+
 export interface RepeaterLocalUpsPreview {
   local_name: string;
   main_name: string;

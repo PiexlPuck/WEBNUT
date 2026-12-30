@@ -25,6 +25,8 @@ String g_device_id;
 uint32_t g_last_led_ms = 0;
 bool g_led_on = false;
 uint32_t g_last_wifi_retry_ms = 0;
+uint32_t g_reset_btn_pressed_at_ms = 0;
+bool g_reset_btn_armed = false;
 
 void connectWifiIfConfigured() {
     auto wifi = g_storage.loadWifi();
@@ -94,12 +96,38 @@ void updateStatusLed() {
     }
 }
 
+void checkPhysicalFactoryResetButton() {
+    // Only arm after BOOT button has been observed released (HIGH) post-boot
+    int state = digitalRead(FACTORY_RESET_BTN_PIN);
+    if (state == HIGH) {
+        g_reset_btn_armed = true;
+        g_reset_btn_pressed_at_ms = 0;
+        return;
+    }
+    if (!g_reset_btn_armed) return;
+    uint32_t now = millis();
+    if (g_reset_btn_pressed_at_ms == 0) {
+        g_reset_btn_pressed_at_ms = now;
+        Serial.println("[RECOVERY] BOOT button held — keep holding 10s to reset pairing & open Setup Portal...");
+        return;
+    }
+    if (now - g_reset_btn_pressed_at_ms >= webnut_cfg::FACTORY_RESET_HOLD_MS) {
+        g_reset_btn_pressed_at_ms = 0;
+        g_reset_btn_armed = false;
+        Serial.println("[RECOVERY] 10s physical BOOT hold confirmed -> clearing pairing & starting Setup SoftAP");
+        g_pairing.clear();
+        g_storage.clearPairing();
+        enterUnpairedSetup(true);
+    }
+}
+
 }  // namespace
 
 void setup() {
     Serial.begin(115200);
     delay(400);
     pinMode(STATUS_LED_PIN, OUTPUT);
+    pinMode(FACTORY_RESET_BTN_PIN, INPUT_PULLUP);
     digitalWrite(STATUS_LED_PIN, LOW);
 
     g_storage.begin();
@@ -136,6 +164,7 @@ void setup() {
 }
 
 void loop() {
+    checkPhysicalFactoryResetButton();
     g_ups.loop();
     updateStatusLed();
 

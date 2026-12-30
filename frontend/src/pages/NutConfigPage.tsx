@@ -1000,7 +1000,7 @@ export function NutConfigPage({
                 </span>
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               {connForm.mode === "external" && (
                 <button
                   onClick={() => void handleSaveConnection("local")}
@@ -1468,7 +1468,7 @@ export function NutConfigPage({
             )}
             <span>Advanced NUT Config Files (`/etc/nut/*`)</span>
           </div>
-          <span className="text-xs text-slate-400">
+          <span className="hidden sm:inline text-xs text-slate-400">
             Direct form &amp; raw preview editor with atomic backup/rollback
           </span>
         </button>
@@ -1658,7 +1658,7 @@ export function NutConfigPage({
                                 }))
                               }
                               placeholder="Friendly name (e.g. main_ups)"
-                              className="w-44 rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                              className="w-full sm:w-44 rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                             />
                             <button
                               onClick={() => void handleAddScannedDevice(dev, idx)}
@@ -1764,7 +1764,7 @@ export function NutConfigPage({
                               }))
                             }
                             placeholder="Friendly name"
-                            className="w-36 rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                            className="w-full sm:w-36 rounded-lg bg-surface-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
                           />
                           <select
                             value={serialDriverChoices[sd.path] || "nutdrv_qx"}
@@ -2177,7 +2177,7 @@ function NutFormRenderer({
                 next[idx] = { ...next[idx], address: e.target.value };
                 onChange({ ...d, listens: next } as unknown as Record<string, unknown>);
               }}
-              className="flex-1 rounded bg-surface-900 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+              className="flex-1 min-w-0 rounded bg-surface-900 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
             />
             <input
               type="number"

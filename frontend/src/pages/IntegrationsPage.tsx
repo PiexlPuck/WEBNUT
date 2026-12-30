@@ -21,6 +21,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { copyToClipboard } from "../utils/clipboard";
 import type {
   HomeAssistantState,
@@ -496,8 +497,11 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
       });
     } finally {
       setKeyBusy(false);
+      setConfirmRevokeOpen(false);
     }
   };
+
+  const [confirmRevokeOpen, setConfirmRevokeOpen] = useState(false);
 
   const handleTestEndpoint = async () => {
     setTestingEndpoint(true);
@@ -757,7 +761,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
                 <div>
                   <h3 className="text-base font-semibold text-white">Homepage Widget API &amp; Access</h3>
                   <p className="text-xs text-slate-400">
-                    Read-only endpoint <code className="text-slate-300">/api/integrations/homepage/summary</code> with optional encrypted API key auth
+                    Read-only endpoint <code className="text-slate-300 break-all">/api/integrations/homepage/summary</code> with optional encrypted API key auth
                   </p>
                 </div>
               </div>
@@ -793,7 +797,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
                   <div className="text-sm font-medium text-white">Enable Homepage Widget Endpoint</div>
                   <div className="text-xs text-slate-400 mt-0.5">
                     Serves flat UPS, orchestrator, and host counts at{" "}
-                    <code className="text-indigo-300">/api/integrations/homepage/summary</code>
+                    <code className="text-indigo-300 break-all">/api/integrations/homepage/summary</code>
                   </div>
                 </div>
               </label>
@@ -823,7 +827,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
               onRotate={() => void handleRotateKey()}
               onToggleReveal={() => void handleToggleRevealKey()}
               onCopy={(id, text) => void copyText(id, text)}
-              onRevoke={() => void handleRevokeKey()}
+              onRevoke={() => setConfirmRevokeOpen(true)}
             />
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1188,7 +1192,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
                   <h3 className="text-base font-semibold text-white">Home Assistant Integration &amp; Access</h3>
                   <p className="text-xs text-slate-400">
                     Serves UPS telemetry, orchestrator status, and Wake-on-LAN actions at{" "}
-                    <code className="text-slate-300">/api/integrations/homeassistant/*</code>
+                    <code className="text-slate-300 break-all">/api/integrations/homeassistant/*</code>
                   </p>
                 </div>
               </div>
@@ -1261,7 +1265,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
               onRotate={() => void handleRotateKey()}
               onToggleReveal={() => void handleToggleRevealKey()}
               onCopy={(id, text) => void copyText(id, text)}
-              onRevoke={() => void handleRevokeKey()}
+              onRevoke={() => setConfirmRevokeOpen(true)}
             />
 
             {haTestResult && (
@@ -1343,7 +1347,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
                     <li>
                       <strong>Marketplace (Recommended — HA 2026.11+):</strong> Open{" "}
                       <strong>Settings → Marketplace</strong>, add{" "}
-                      <code className="text-indigo-300">https://github.com/PiexlPuck/WEBNUT</code> as a custom
+                      <code className="text-indigo-300 break-all">https://github.com/PiexlPuck/WEBNUT</code> as a custom
                       repository (metadata via <code className="text-indigo-300">hacs.json</code>), install{" "}
                       <strong>WebNUT</strong>, and restart Home Assistant.
                     </li>
@@ -1367,7 +1371,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
                 <div>
                   <h3 className="text-base font-semibold text-white">Live Entities Preview</h3>
                   <p className="text-xs text-slate-400">
-                    Devices and entities Home Assistant will register from <code className="text-slate-300">/api/integrations/homeassistant/state</code>
+                    Devices and entities Home Assistant will register from <code className="text-slate-300 break-all">/api/integrations/homeassistant/state</code>
                   </p>
                 </div>
                 <span
@@ -1549,7 +1553,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
                   <h3 className="text-base font-semibold text-white">Prometheus &amp; Grafana Access</h3>
                   <p className="text-xs text-slate-400">
                     Exposes OpenMetrics telemetry at <code className="text-slate-300">/metrics</code> and{" "}
-                    <code className="text-slate-300">/api/integrations/prometheus/metrics</code>
+                    <code className="text-slate-300 break-all">/api/integrations/prometheus/metrics</code>
                   </p>
                 </div>
               </div>
@@ -1622,7 +1626,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
               onRotate={() => void handleRotateKey()}
               onToggleReveal={() => void handleToggleRevealKey()}
               onCopy={(id, text) => void copyText(id, text)}
-              onRevoke={() => void handleRevokeKey()}
+              onRevoke={() => setConfirmRevokeOpen(true)}
             />
 
             {promTestResult && (
@@ -1774,7 +1778,7 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
 
             {/* Live /metrics Preview */}
             <div className="xl:col-span-6 rounded-2xl border border-slate-800 bg-surface-900 p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-4">
                 <div>
                   <h3 className="text-base font-semibold text-white">Live <code className="text-indigo-300">/metrics</code> Exposition Preview</h3>
                   <p className="text-xs text-slate-400">
@@ -1815,6 +1819,16 @@ export function IntegrationsPage({ instanceName, telemetry, hosts, orchestrator 
           </div>
         </>
       )}
+
+      <ConfirmDialog
+        open={confirmRevokeOpen}
+        title="Revoke Integration API Key"
+        message="Revoke the active Integration API key? External widgets, Home Assistant, or Prometheus scrapers using this key will stop authenticating until updated."
+        confirmLabel="Revoke Key"
+        busy={keyBusy}
+        onConfirm={() => void handleRevokeKey()}
+        onCancel={() => setConfirmRevokeOpen(false)}
+      />
     </div>
   );
 }

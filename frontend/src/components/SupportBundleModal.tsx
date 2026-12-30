@@ -298,7 +298,7 @@ export function SupportBundleModal({ open, onClose }: SupportBundleModalProps) {
 
           {showAdvanced && (
             <div className="px-4 pb-3.5 pt-2 border-t border-slate-800 space-y-2.5">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                 <span>Check or uncheck individual diagnostic modules:</span>
                 <div className="flex items-center gap-3">
                   <button
@@ -376,8 +376,8 @@ export function SupportBundleModal({ open, onClose }: SupportBundleModalProps) {
         {downloadedFile && (
           <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 flex items-center gap-2 text-xs text-emerald-200">
             <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-            <span>
-              Downloaded <code>{downloadedFile}</code>
+            <span className="min-w-0">
+              Downloaded <code className="font-mono break-all">{downloadedFile}</code>
             </span>
           </div>
         )}

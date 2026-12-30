@@ -92,6 +92,7 @@ class RecoveryOrchestrator:
         self._low_battery_notified: bool = False
         self._power_restored_notified: bool = False
         self._disconnect_started_at: datetime | None = None
+        self.active_selftest_ups: set[str] = set()
         self._ups_disconnect_started_at: dict[str, datetime] = {}
         self._ups_ob_started_at: dict[str, datetime] = {}
         self._host_shutdown_forced: dict[int, tuple[str, str]] = {}
@@ -726,6 +727,11 @@ class RecoveryOrchestrator:
         is_ol = "OL" in tokens
         is_lb = "LB" in tokens
         is_fsd = "FSD" in tokens
+        is_cal = "CAL" in tokens or (ups_name in self.active_selftest_ups)
+
+        # Ignore transient OB/CAL transitions during a running battery self-test (unless LB/FSD)
+        if is_ob and is_cal and not (is_lb or is_fsd) and current_state == "NORMAL":
+            return
 
         # Low Battery alert
         if is_lb and not self._low_battery_notified:

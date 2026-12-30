@@ -29,10 +29,10 @@ export function LoginScreen({ defaultUsername, onAuthenticated }: LoginScreenPro
   };
 
   return (
-    <div className="min-h-screen bg-surface-950 text-slate-100 flex items-center justify-center p-4">
+    <div className="min-h-[100dvh] bg-surface-950 text-slate-100 flex items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-2xl bg-surface-900 border border-slate-800 p-6 shadow-2xl space-y-6">
         <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400">
+          <div className="h-10 w-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-400 shrink-0">
             <Zap className="h-5 w-5" />
           </div>
           <div>
@@ -43,20 +43,27 @@ export function LoginScreen({ defaultUsername, onAuthenticated }: LoginScreenPro
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Username</label>
+            <label htmlFor="login-username" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Username
+            </label>
             <input
+              id="login-username"
               required
-              autoFocus
+              autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+            <label htmlFor="login-password" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Password
+            </label>
             <input
+              id="login-password"
               required
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-2 text-sm text-white"

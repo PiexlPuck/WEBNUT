@@ -36,6 +36,7 @@ private:
     String device_id_;
     bool running_ = false;
     bool softap_active_ = false;
+    bool mdns_active_ = false;
     bool shutdown_pending_ = false;
     uint32_t shutdown_at_ms_ = 0;
     webnut_storage::PairingCredentials pending_creds_;

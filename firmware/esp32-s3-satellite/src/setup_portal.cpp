@@ -70,10 +70,24 @@ async function refresh(){
   }catch(e){$('status').textContent='Offline';}
 }
 async function discover(){
-  $('found').innerHTML='<p class="muted" style="margin-top:8px">Scanning mDNS & LAN...</p>';
+  const box=$('found');box.textContent='';
+  const loading=document.createElement('p');loading.className='muted';loading.style.marginTop='8px';
+  loading.textContent='Scanning mDNS & LAN...';box.appendChild(loading);
   const r=await fetch('/api/discover');const d=await r.json();
-  if(!d.servers||!d.servers.length){$('found').innerHTML='<p class="muted" style="margin-top:8px">No WebNUT servers found. Enter URL manually.</p>';return;}
-  $('found').innerHTML=d.servers.map(s=>`<div class="found" onclick="$('url').value='${s.url}'"><strong>${s.instance_name||'WebNUT'}</strong> &mdash; ${s.url} (v${s.version})</div>`).join('');
+  box.textContent='';
+  if(!d.servers||!d.servers.length){
+    const empty=document.createElement('p');empty.className='muted';empty.style.marginTop='8px';
+    empty.textContent='No WebNUT servers found via mDNS. Enter your WebNUT URL manually below.';
+    box.appendChild(empty);return;
+  }
+  d.servers.forEach(s=>{
+    const row=document.createElement('div');row.className='found';
+    const b=document.createElement('strong');b.textContent=s.instance_name||'WebNUT';
+    row.appendChild(b);
+    row.appendChild(document.createTextNode(` \u2014 ${s.url||''} (v${s.version||'?'})`));
+    row.addEventListener('click',()=>{$('url').value=s.url||'';});
+    box.appendChild(row);
+  });
 }
 async function saveWifi(){
   const m=$('wmsg');m.className='msg';m.textContent='';
@@ -112,6 +126,10 @@ void SetupPortal::start(const String& device_id, bool start_softap) {
                       ap_ssid.c_str(), WiFi.softAPIP().toString().c_str());
     }
 
+    if (!mdns_active_ && MDNS.begin("webnut-satellite")) {
+        mdns_active_ = true;
+    }
+
     server_ = new WebServer(webnut_cfg::SETUP_HTTP_PORT);
     registerRoutes();
     server_->begin();
@@ -127,6 +145,10 @@ void SetupPortal::stop() {
         server_->close();
         delete server_;
         server_ = nullptr;
+    }
+    if (mdns_active_) {
+        MDNS.end();
+        mdns_active_ = false;
     }
     if (softap_active_) {
         WiFi.softAPdisconnect(true);
@@ -180,7 +202,7 @@ void SetupPortal::handleDiscover() {
     JsonArray arr = doc["servers"].to<JsonArray>();
 
     // 1. mDNS lookup for _webnut._tcp
-    if (MDNS.begin("webnut-satellite")) {
+    if (mdns_active_) {
         int n = MDNS.queryService(webnut_cfg::MDNS_SERVICE_TYPE, webnut_cfg::MDNS_PROTO);
         for (int i = 0; i < n; ++i) {
             String ip = MDNS.IP(i).toString();
@@ -193,17 +215,23 @@ void SetupPortal::handleDiscover() {
         }
     }
 
-    // 2. Quick probe of common gateway/subnet host on port 8765 if connected to Wi-Fi
+    // 2. Quick TCP probe across common local server addresses on port 8765 if on Wi-Fi
     if (arr.size() == 0 && WiFi.status() == WL_CONNECTED) {
         IPAddress local = WiFi.localIP();
         IPAddress gw = WiFi.gatewayIP();
-        IPAddress candidates[] = {gw};
-        for (const auto& ip : candidates) {
-            (void)local;
-            String url = "http://" + ip.toString() + ":8765";
+        for (int host = 1; host <= 254; ++host) {
+            if (host == local[3]) continue;
+            IPAddress cand(local[0], local[1], local[2], host);
+            WiFiClient probe;
+            // Fast 18ms non-blocking connect check on WebNUT's default port 8765
+            if (!probe.connect(cand, 8765, (cand == gw) ? 100 : 18)) {
+                continue;
+            }
+            probe.stop();
+            String url = "http://" + cand.toString() + ":8765";
             HTTPClient http;
             WiFiClient cli;
-            http.setTimeout(600);
+            http.setTimeout(500);
             if (http.begin(cli, url + "/api/satellites/discover")) {
                 if (http.GET() == 200) {
                     JsonDocument pdoc;
@@ -217,6 +245,7 @@ void SetupPortal::handleDiscover() {
                 }
                 http.end();
             }
+            if (arr.size() >= 5) break;
         }
     }
 

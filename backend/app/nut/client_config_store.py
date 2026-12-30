@@ -178,7 +178,12 @@ async def get_client_config_record(
     if row is None:
         return None
     raw_json = secret_box.decrypt(str(row.get("config_payload_enc") or ""))
-    parsed_cfg = NutClientConfigResponse.model_validate(json.loads(raw_json))
+    if not raw_json:
+        return None
+    try:
+        parsed_cfg = NutClientConfigResponse.model_validate(json.loads(raw_json))
+    except Exception:
+        return None
     plat: NutClientPlatform = (
         row["platform"]
         if row["platform"] in ("linux_debian", "linux_rhel", "truenas", "synology", "windows")

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import type { DiscoveredIpEntry, IpCheckerStatus } from "../types";
 
 interface IpCheckerPageProps {
@@ -16,6 +17,8 @@ export function IpCheckerPage({ onAddAsHost }: IpCheckerPageProps) {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -74,6 +77,7 @@ export function IpCheckerPage({ onAddAsHost }: IpCheckerPageProps) {
   const handleClearAll = async () => {
     setError(null);
     setBanner(null);
+    setClearing(true);
     try {
       const res = await api.clearIpCheckerEntries();
       setEntries([]);
@@ -82,6 +86,9 @@ export function IpCheckerPage({ onAddAsHost }: IpCheckerPageProps) {
       setStatus(st);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to clear saved entries");
+    } finally {
+      setClearing(false);
+      setConfirmClearOpen(false);
     }
   };
 
@@ -196,18 +203,18 @@ export function IpCheckerPage({ onAddAsHost }: IpCheckerPageProps) {
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter IP or hostname..."
-              className="rounded-lg bg-surface-950 border border-slate-700 px-3 py-1.5 text-xs text-white w-48"
+              className="rounded-lg bg-surface-950 border border-slate-700 px-3 py-1.5 text-xs text-white flex-1 min-w-0 sm:w-48"
             />
             {entries.length > 0 && (
               <button
                 type="button"
-                onClick={() => void handleClearAll()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium text-rose-300"
+                onClick={() => setConfirmClearOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium text-rose-300 shrink-0"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Clear Saved
@@ -278,6 +285,16 @@ export function IpCheckerPage({ onAddAsHost }: IpCheckerPageProps) {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        title="Clear Saved IP Records"
+        message={`Delete all ${entries.length} saved IP scan record(s) from the database?`}
+        confirmLabel="Clear Saved"
+        busy={clearing}
+        onConfirm={() => void handleClearAll()}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
     </div>
   );
 }

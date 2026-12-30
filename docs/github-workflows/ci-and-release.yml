@@ -1,0 +1,181 @@
+name: CI, ESP32-S3 Firmware & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  pages: write
+  id-token: write
+
+jobs:
+  test:
+    name: Backend Pytest & Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      - name: Install backend dependencies & run pytest
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt -r requirements-dev.txt
+          pytest -v tests
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Typecheck & build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+  firmware:
+    name: Build ESP32-S3 Satellite Firmware
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-pio-${{ hashFiles('firmware/esp32-s3-satellite/platformio.ini') }}
+
+      - name: Install PlatformIO & esptool
+        run: pip install platformio esptool
+
+      - name: Compile ESP32-S3 Real & Bench-Sim targets
+        working-directory: firmware/esp32-s3-satellite
+        run: |
+          pio run -e esp32-s3
+          pio run -e esp32-s3-sim
+
+      - name: Merge 0x0 factory binaries for Web Serial flashing
+        run: |
+          BOOT_APP0="$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)"
+          build_factory() {
+            local env_name="$1"
+            local out_bin="$2"
+            local build_dir="firmware/esp32-s3-satellite/.pio/build/${env_name}"
+            if [ -n "$BOOT_APP0" ] && [ -f "$BOOT_APP0" ]; then
+              python -m esptool --chip esp32s3 merge_bin -o "$out_bin" \
+                --flash_mode dio --flash_freq 80m --flash_size 4MB \
+                0x0 "${build_dir}/bootloader.bin" \
+                0x8000 "${build_dir}/partitions.bin" \
+                0xe000 "$BOOT_APP0" \
+                0x10000 "${build_dir}/firmware.bin"
+            else
+              python -m esptool --chip esp32s3 merge_bin -o "$out_bin" \
+                --flash_mode dio --flash_freq 80m --flash_size 4MB \
+                0x0 "${build_dir}/bootloader.bin" \
+                0x8000 "${build_dir}/partitions.bin" \
+                0x10000 "${build_dir}/firmware.bin"
+            fi
+          }
+          build_factory "esp32-s3" "docs/flasher/webnut-esp32s3-factory.bin"
+          build_factory "esp32-s3-sim" "docs/flasher/webnut-esp32s3-sim-factory.bin"
+          ls -lh docs/flasher/*.bin
+
+      - name: Upload ESP32-S3 factory binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webnut-esp32s3-firmware
+          path: docs/flasher/*.bin
+
+      - name: Upload GitHub Pages Web Flasher bundle
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/flasher
+
+      - name: Attach firmware binaries to GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            docs/flasher/webnut-esp32s3-factory.bin
+            docs/flasher/webnut-esp32s3-sim-factory.bin
+
+  deploy-pages:
+    name: Deploy Hosted HTTPS ESP32-S3 Web Flasher
+    needs: [test, firmware]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  docker-ghcr:
+    name: Publish Multi-Arch Docker Image (GHCR)
+    needs: [test]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata & tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -428,41 +428,52 @@ async def update_nut_connection(
     nut_client: NutTcpClient = request.app.state.nut_client
     nut_client.configure(target_host, target_port)
 
+    nut_active = bool(getattr(request.app.state, "nut_active", True))
     supervisor = request.app.state.supervisor
-    if payload.mode == "external":
-        await supervisor.stop_service("upsd")
-        await supervisor.stop_service("drivers")
-    else:
-        nut_dir = settings.webnut_nut_dir
-        nut_conf_p = nut_dir / "nut.conf"
-        ups_conf_p = nut_dir / "ups.conf"
-        upsmon_conf_p = nut_dir / "upsmon.conf"
-        nut_mode = (
-            parse_nut_conf(nut_conf_p.read_text(encoding="utf-8", errors="replace")).mode
-            if nut_conf_p.exists()
-            else "netserver"
-        )
-        has_ups = bool(
-            ups_conf_p.exists()
-            and len(parse_ups_conf(ups_conf_p.read_text(encoding="utf-8", errors="replace")).ups_list)
-            > 0
-        )
-        has_mon = bool(
-            upsmon_conf_p.exists()
-            and len(
-                parse_upsmon_conf(
-                    upsmon_conf_p.read_text(encoding="utf-8", errors="replace")
-                ).monitors
+    if nut_active:
+        if payload.mode == "external":
+            await supervisor.stop_service("upsd")
+            await supervisor.stop_service("drivers")
+        else:
+            nut_dir = settings.webnut_nut_dir
+            nut_conf_p = nut_dir / "nut.conf"
+            ups_conf_p = nut_dir / "ups.conf"
+            upsmon_conf_p = nut_dir / "upsmon.conf"
+            nut_mode = (
+                parse_nut_conf(nut_conf_p.read_text(encoding="utf-8", errors="replace")).mode
+                if nut_conf_p.exists()
+                else "netserver"
             )
-            > 0
+            has_ups = bool(
+                ups_conf_p.exists()
+                and len(parse_ups_conf(ups_conf_p.read_text(encoding="utf-8", errors="replace")).ups_list)
+                > 0
+            )
+            has_mon = bool(
+                upsmon_conf_p.exists()
+                and len(
+                    parse_upsmon_conf(
+                        upsmon_conf_p.read_text(encoding="utf-8", errors="replace")
+                    ).monitors
+                )
+                > 0
+            )
+            await supervisor.sync_services(nut_mode, has_ups, has_mon)
+
+        # Refresh telemetry and broadcast updated state immediately
+        snapshot = await nut_client.fetch_telemetry()
+        orch = request.app.state.orchestrator
+        merged_snap = (
+            orch._build_merged_snapshot(snapshot.model_dump())
+            if hasattr(orch, "_build_merged_snapshot")
+            else snapshot.model_dump()
         )
-        await supervisor.sync_services(nut_mode, has_ups, has_mon)
+        await orch.evaluate_telemetry(merged_snap)
 
-    # Refresh telemetry and broadcast updated state immediately
-    snapshot = await nut_client.fetch_telemetry()
-    await request.app.state.orchestrator.evaluate_telemetry(snapshot.model_dump())
-
-    services = await supervisor.get_services_status(external_mode=(payload.mode == "external"))
+    services = await supervisor.get_services_status(
+        external_mode=(payload.mode == "external"),
+        nut_active=nut_active,
+    )
     await request.app.state.ws_hub.broadcast("services", [s.model_dump() for s in services])
 
     await request.app.state.event_log.record(
@@ -503,7 +514,8 @@ async def restart_nut_service(
     )
     conn_row = await _get_connection_row(request.app.state.db)
     services = await supervisor.get_services_status(
-        external_mode=(conn_row["mode"] == "external")
+        external_mode=(conn_row["mode"] == "external"),
+        nut_active=nut_active,
     )
     await request.app.state.ws_hub.broadcast("services", [s.model_dump() for s in services])
     if not ok:

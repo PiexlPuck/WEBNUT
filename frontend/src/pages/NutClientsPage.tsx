@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { ClientSetupExplainer } from "../components/ClientSetupExplainer";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { RecordedConfigsPage } from "./RecordedConfigsPage";
 import { copyToClipboard } from "../utils/clipboard";
 import type {
@@ -103,6 +104,7 @@ export function NutClientsPage({
   });
   const [deployingSsh, setDeployingSsh] = useState(false);
   const [sshResult, setSshResult] = useState<SshDeployResponse | null>(null);
+  const [deleteAccountTarget, setDeleteAccountTarget] = useState<string | null>(null);
 
   const [deviceName, setDeviceName] = useState("");
 
@@ -327,8 +329,14 @@ export function NutClientsPage({
       });
     } finally {
       setLoadingAccount(null);
+      setDeleteAccountTarget(null);
     }
   };
+
+  const selectedHost = useMemo(
+    () => hosts.find((h) => String(h.id) === selectedHostId) ?? null,
+    [hosts, selectedHostId]
+  );
 
   const handleOneButtonSshDeploy = async () => {
     const hid = Number(selectedHostId);
@@ -344,6 +352,7 @@ export function NutClientsPage({
     try {
       const res = await api.deployHostClient(hid, {
         ...sshForm,
+        ssh_auth_type: selectedHost?.ssh_auth_type ?? "password",
         nut_username: form.username,
         nut_password: form.password,
         final_delay: form.final_delay,
@@ -707,7 +716,7 @@ export function NutClientsPage({
                     </button>
                     {acc.username !== "admin" && (
                       <button
-                        onClick={() => void handleDeleteSavedAccount(acc.username)}
+                        onClick={() => setDeleteAccountTarget(acc.username)}
                         disabled={isBusy}
                         title="Delete monitor account"
                         className="p-1.5 rounded bg-surface-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 disabled:opacity-50"
@@ -750,14 +759,14 @@ export function NutClientsPage({
               Configure New Client
             </h3>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {(overview?.saved_accounts.length ?? 0) > 0 && (
               <select
                 value=""
                 onChange={(e) => {
                   if (e.target.value) void handleUseSavedAccount(e.target.value);
                 }}
-                className="rounded-lg bg-surface-950 border border-indigo-500/40 px-3 py-1.5 text-xs text-indigo-200"
+                className="w-full sm:w-auto max-w-full rounded-lg bg-surface-950 border border-indigo-500/40 px-3 py-1.5 text-xs text-indigo-200"
               >
                 <option value="">Load Saved Account...</option>
                 {overview?.saved_accounts.map((acc) => (
@@ -771,7 +780,7 @@ export function NutClientsPage({
             <select
               value={selectedHostId}
               onChange={(e) => handleSelectHost(e.target.value)}
-              className="rounded-lg bg-surface-950 border border-slate-700 px-3 py-1.5 text-xs text-slate-200"
+              className="w-full sm:w-auto max-w-full rounded-lg bg-surface-950 border border-slate-700 px-3 py-1.5 text-xs text-slate-200"
             >
               <option value="">Select Managed Host (recommended)...</option>
               {hosts.map((h) => (
@@ -1045,7 +1054,13 @@ export function NutClientsPage({
               </div>
               <button
                 onClick={() => void handleOneButtonSshDeploy()}
-                disabled={deployingSsh || !selectedHostId || !sshForm.ssh_password.trim()}
+                disabled={
+                  deployingSsh ||
+                  !selectedHost ||
+                  (!sshForm.ssh_password.trim() &&
+                    selectedHost.ssh_auth_type !== "key" &&
+                    !selectedHost.ssh_password_configured)
+                }
                 className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white disabled:opacity-50 shrink-0"
               >
                 {deployingSsh ? "Deploying..." : "One-Button SSH Deploy"}
@@ -1062,8 +1077,15 @@ export function NutClientsPage({
                 type="password"
                 value={sshForm.ssh_password}
                 onChange={(e) => setSshForm({ ...sshForm, ssh_password: e.target.value })}
-                placeholder="SSH password"
-                className="rounded-lg bg-surface-950 border border-slate-700 px-3 py-1.5 text-xs font-mono text-white"
+                placeholder={
+                  selectedHost?.ssh_auth_type === "key"
+                    ? "Using WebNUT SSH keypair"
+                    : selectedHost?.ssh_password_configured
+                    ? "Saved password (optional override)"
+                    : "SSH password"
+                }
+                disabled={selectedHost?.ssh_auth_type === "key"}
+                className="rounded-lg bg-surface-950 border border-slate-700 px-3 py-1.5 text-xs font-mono text-white disabled:opacity-60"
               />
               <input
                 type="number"
@@ -1110,6 +1132,22 @@ export function NutClientsPage({
       </div>
         </>
       )}
+
+      <ConfirmDialog
+        open={deleteAccountTarget !== null}
+        title="Delete Monitor Account"
+        message={
+          deleteAccountTarget
+            ? `Delete NUT monitor account '${deleteAccountTarget}' from upsd.users and WebNUT's saved account store? Clients using this account will lose access.`
+            : ""
+        }
+        confirmLabel="Delete Account"
+        busy={loadingAccount !== null}
+        onConfirm={() => {
+          if (deleteAccountTarget) void handleDeleteSavedAccount(deleteAccountTarget);
+        }}
+        onCancel={() => setDeleteAccountTarget(null)}
+      />
     </div>
   );
 }

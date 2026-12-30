@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 Documentation & USB/WoL Troubleshooting
+    url: https://github.com/PiexlPuck/WEBNUT#troubleshooting--prerequisites
+    about: Check Rootless Docker USB passthrough, staged native NUT migration, and BIOS/VLAN Wake-on-LAN guides first.
+  - name: 📡 ESP32-S3 Satellite & Wiring Guide
+    url: https://github.com/PiexlPuck/WEBNUT/blob/main/docs/ESP32_S3_SATELLITE.md
+    about: Hardware wiring (USB-OTG & MAX3232 RS-232), Web Serial flashing, and E2EE pairing documentation.
+  - name: 🔒 Report a Security Vulnerability Privately
+    url: https://github.com/PiexlPuck/WEBNUT/security/advisories/new
+    about: Please report authentication, SSH, or E2EE security vulnerabilities privately via GitHub Security Advisories.

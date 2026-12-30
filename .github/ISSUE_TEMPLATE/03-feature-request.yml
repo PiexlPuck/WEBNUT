@@ -1,0 +1,43 @@
+name: "✨ Feature Request"
+description: "Suggest a new capability, integration, notification provider, or UI improvement for WebNUT."
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature Area
+      options:
+        - UPS Setup, Drivers & Battery Self-Tests
+        - Managed Hosts, SSH Client Deploy & Wake-on-LAN Recovery
+        - Flow Drills & Outage Simulation
+        - ESP32-S3 Satellite & Distributed Repeater Nodes
+        - Integrations (Home Assistant, Homepage, Prometheus/Grafana)
+        - Notifications & Alert Rules
+        - Web UI, Mobile Experience & Onboarding Wizard
+        - Backup/Restore, Support Bundle & System Security
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Homelab Use Case / Problem to Solve
+      description: What workflow or pain point are you trying to solve?
+      placeholder: "In my rack setup, I have..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How would you ideally configure and use this in WebNUT?
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context or Screenshots (Optional)

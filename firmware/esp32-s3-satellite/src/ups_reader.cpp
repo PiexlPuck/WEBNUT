@@ -585,13 +585,13 @@ void UpsReader::begin() {
 
 #if WEBNUT_ENABLE_UART_Q1
     g_upsSerial.begin(
-        webnut_cfg::UPS_UART_BAUD,
+        UPS_UART_BAUD,
         SERIAL_8N1,
-        webnut_cfg::UPS_UART_RX_PIN,
-        webnut_cfg::UPS_UART_TX_PIN
+        UPS_UART_RX_PIN,
+        UPS_UART_TX_PIN
     );
     Serial.printf("[UPS] UART Megatec/Q1 enabled (RX=%d TX=%d @ %u baud)\n",
-                  webnut_cfg::UPS_UART_RX_PIN, webnut_cfg::UPS_UART_TX_PIN, webnut_cfg::UPS_UART_BAUD);
+                  UPS_UART_RX_PIN, UPS_UART_TX_PIN, static_cast<unsigned>(UPS_UART_BAUD));
 #endif
 
 #if WEBNUT_HAS_USB_HOST

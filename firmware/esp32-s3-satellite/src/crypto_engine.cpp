@@ -146,7 +146,9 @@ bool b64DecodeExact(const String& input, uint8_t* out, size_t exact_len) {
 }
 
 bool sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
-    return mbedtls_sha256(data, len, out, 0) == 0;
+    const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    if (!info) return false;
+    return mbedtls_md(info, data, len, out) == 0;
 }
 
 bool hmacSha256(
